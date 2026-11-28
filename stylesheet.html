@@ -134,32 +134,29 @@
     box-shadow: 0 0 0 4px rgba(47, 163, 107, 0.14);
   }
 
-  /* Botanical orb visual (inspired by reference Plant AI orb) */
+  /* Botanical logo showcase (features Logo_Grow_Vegetation.png with soft glowing halo) */
   .botanical-orb {
     width: 112px;
     height: 112px;
-    border-radius: 9999px;
-    background:
-      radial-gradient(circle at 30% 25%, rgba(255,255,255,0.92) 0%, rgba(168,230,196,0.65) 35%, rgba(47,163,107,0.75) 70%, rgba(21,77,52,0.95) 100%);
+    border-radius: 32px;
+    background: linear-gradient(145deg, #FFFFFF 0%, #E5F4EB 100%);
+    border: 1px solid rgba(21, 77, 52, 0.10);
     box-shadow:
-      0 20px 45px -12px rgba(21, 77, 52, 0.35),
-      inset 0 4px 16px rgba(255,255,255,0.8);
+      0 20px 45px -12px rgba(21, 77, 52, 0.22),
+      0 0 0 8px rgba(229, 244, 235, 0.65);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
     position: relative;
-    overflow: hidden;
   }
 
-  .botanical-orb::after {
-    content: '';
-    position: absolute;
-    inset: 12px;
-    border-radius: 9999px;
-    background: conic-gradient(from 45deg, rgba(255,255,255,0.5), rgba(47,163,107,0.15), rgba(21,77,52,0.55), rgba(255,255,255,0.45));
-    filter: blur(4px);
-    animation: orbSpin 14s linear infinite;
-  }
-
-  @keyframes orbSpin {
-    to { transform: rotate(360deg); }
+  /* Minimalist SVG icon helper */
+  .gv-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
   }
 
   /* Sidebar active state */
@@ -209,7 +206,7 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 3px;
+    gap: 4px;
     padding: 8px 4px;
     font-size: 11px;
     font-weight: 600;
@@ -218,6 +215,7 @@
     background: transparent;
     cursor: pointer;
     flex: 1;
+    transition: color 0.15s ease;
   }
 
   .mobile-nav-btn.active {

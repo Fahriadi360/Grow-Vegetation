@@ -943,6 +943,37 @@ window.addEventListener('error', function(e) {
     return '<span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-red-100 text-red-800"><span class="w-2 h-2 rounded-full bg-red-600"></span>Mati</span>';
   }
 
+  function brandLogo(className = 'w-full h-full object-contain') {
+    return `<img src="Logo_Grow_Vegetation.png" onerror="if(this.src.indexOf('logo_grow_vegetation.png')===-1)this.src='logo_grow_vegetation.png'" alt="Grow Vegetation" class="${className}" />`;
+  }
+
+  function gvIcon(name, size = 20, extraClass = '') {
+    const paths = {
+      home: '<path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/>',
+      sprout: '<path d="M7 20h10"/><path d="M10 20c5.5-2.5.8-6.4 3-10"/><path d="M9.5 9.4c1.1.8 1.8 2.2 2.3 3.7-2 .4-3.5.4-4.8-.3-1.2-.6-2.3-1.9-3-4.2 2.8-.5 4.4 0 5.5.8z"/><path d="M14.1 6a7 7 0 0 0-1.1 4c1.9-.1 3.3-.6 4.3-1.4 1-1 1.6-2.3 1.7-4.6-2.7.1-4 1-4.9 2z"/>',
+      plus: '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/><path d="M12 8v8"/>',
+      qr: '<rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/>',
+      map: '<path d="M14.106 5.553a2 2 0 0 0 1.788 0l3.659-1.83A1 1 0 0 1 21 4.619v12.764a1 1 0 0 1-.553.894l-4.553 2.277a2 2 0 0 1-1.788 0l-4.212-2.106a2 2 0 0 0-1.788 0l-3.659 1.83A1 1 0 0 1 3 19.381V6.618a1 1 0 0 1 .553-.894l4.553-2.277a2 2 0 0 1 1.788 0z"/><path d="M15 5.764v15"/><path d="M9 3.236v15"/>',
+      chart: '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
+      settings: '<line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/>',
+      bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+      'wifi-off': '<path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="M19 12.859a10 10 0 0 0-2.007-1.523"/><path d="M2 8.82a15 15 0 0 1 4.177-2.643"/><path d="M22 8.82a15 15 0 0 0-11.288-3.764"/><path d="m2 2 20 20"/>',
+      search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+      lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+      key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
+      edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+      pin: '<path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/>',
+      printer: '<path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6"/><rect x="6" y="14" width="12" height="8" rx="1"/>',
+      refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+      alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+      dead: '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',
+      calendar: '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
+      clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+      'arrow-up-right': '<path d="M7 7h10v10"/><path d="M7 17 17 7"/>'
+    };
+    return `<span class="gv-icon ${extraClass}"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">${paths[name] || paths.home}</svg></span>`;
+  }
+
   function toast(msg, type = 'success') {
     const root = document.getElementById('toast-root');
     const colors = {
@@ -1287,12 +1318,12 @@ window.addEventListener('error', function(e) {
     }
 
     const navItems = isAuth ? [
-      { id: 'home', label: 'Beranda', icon: '🌿' },
-      { id: 'add-plant', label: 'Tambah Tanaman', icon: '➕' },
-      { id: 'print-qr', label: 'Cetak QR', icon: '🏷️' },
-      { id: 'map', label: 'Peta Lokasi', icon: '🗺️' },
-      { id: 'dashboard', label: 'Dashboard', icon: '📊' },
-      ...(isAdmin ? [{ id: 'admin', label: 'Panel Admin', icon: '⚙️' }] : [])
+      { id: 'home', label: 'Beranda', icon: gvIcon('home', 19) },
+      { id: 'add-plant', label: 'Tambah Tanaman', icon: gvIcon('plus', 19) },
+      { id: 'print-qr', label: 'Cetak QR', icon: gvIcon('qr', 19) },
+      { id: 'map', label: 'Peta Lokasi', icon: gvIcon('map', 19) },
+      { id: 'dashboard', label: 'Dashboard', icon: gvIcon('chart', 19) },
+      ...(isAdmin ? [{ id: 'admin', label: 'Panel Admin', icon: gvIcon('settings', 19) }] : [])
     ] : [];
 
     return `
@@ -1302,7 +1333,7 @@ window.addEventListener('error', function(e) {
         <aside class="no-print hidden lg:flex lg:flex-col lg:w-68 xl:w-72 shrink-0 bg-white border-r border-emerald-900/8 p-5 sticky top-0 h-screen justify-between">
           <div>
             <div class="flex items-center gap-3 px-2 mb-7 cursor-pointer" onclick="GVApp.navigate('home')">
-              <div class="w-11 h-11 rounded-2xl bg-[#E5F4EB] flex items-center justify-center text-2xl shadow-xs">🌱</div>
+              <div class="w-11 h-11 rounded-2xl bg-[#E5F4EB] flex items-center justify-center p-2 shadow-xs">${brandLogo()}</div>
               <div>
                 <div class="font-extrabold text-[#11221A] text-base leading-tight">Grow Vegetation</div>
                 <div class="text-[11px] font-semibold text-[#647A6E]">Monitoring Revegetasi</div>
@@ -1312,7 +1343,7 @@ window.addEventListener('error', function(e) {
             <nav class="space-y-1.5">
               ${navItems.map(item => `
                 <button class="nav-item ${state.view === item.id ? 'active' : ''}" onclick="GVApp.navigate('${item.id}')">
-                  <span class="text-lg leading-none">${item.icon}</span>
+                  ${item.icon}
                   <span>${item.label}</span>
                 </button>
               `).join('')}
@@ -1350,7 +1381,7 @@ window.addEventListener('error', function(e) {
           <header class="no-print sticky top-0 z-30 bg-[#F2F8F4]/90 backdrop-blur-md border-b border-emerald-900/5 px-4 sm:px-6 lg:px-8 py-3.5">
             <div class="max-w-7xl mx-auto flex items-center justify-between gap-3">
               <div class="flex items-center gap-3 min-w-0">
-                <div class="lg:hidden w-10 h-10 rounded-full bg-[#E5F4EB] flex items-center justify-center text-xl shrink-0 cursor-pointer" onclick="GVApp.navigate('${isAuth ? 'home' : 'login'}')">🌱</div>
+                <div class="lg:hidden w-10 h-10 rounded-2xl bg-[#E5F4EB] flex items-center justify-center p-2 shrink-0 cursor-pointer" onclick="GVApp.navigate('${isAuth ? 'home' : 'login'}')">${brandLogo()}</div>
                 <div class="min-w-0">
                   <div class="text-xs font-semibold text-[#647A6E]">${isAuth ? greeting() : 'Scan QR Tanaman'}</div>
                   <div class="text-base sm:text-lg font-extrabold text-[#11221A] truncate">
@@ -1362,13 +1393,14 @@ window.addEventListener('error', function(e) {
               <div class="flex items-center gap-2 sm:gap-3">
                 ${isAuth ? `
                 <!-- Quick Search Plant ID (Desktop & Tablet) -->
-                <form onsubmit="GVApp.handleQuickSearch(event)" class="hidden md:flex items-center bg-white rounded-full border border-emerald-900/10 pl-4 pr-1.5 py-1 shadow-xs">
-                  <input id="quick-search-id" type="text" placeholder="Cari ID (GV-A01-0001)..." class="text-sm bg-transparent outline-none w-44 lg:w-56 text-[#11221A] placeholder:text-[#7B9488]" />
+                <form onsubmit="GVApp.handleQuickSearch(event)" class="hidden md:flex items-center bg-white rounded-full border border-emerald-900/10 pl-3.5 pr-1.5 py-1 shadow-xs">
+                  <span class="text-[#7B9488] mr-2">${gvIcon('search', 15)}</span>
+                  <input id="quick-search-id" type="text" placeholder="Cari ID (GV-A01-0001)..." class="text-sm bg-transparent outline-none w-44 lg:w-52 text-[#11221A] placeholder:text-[#7B9488]" />
                   <button type="submit" class="px-3 py-1.5 rounded-full bg-[#154D34] text-white text-xs font-bold hover:bg-[#0F3A26]">Buka</button>
                 </form>
 
-                <button onclick="GVApp.showOfflineQueueModal()" class="relative w-10 h-10 rounded-full bg-white border border-emerald-900/8 flex items-center justify-center shadow-xs" title="Status Koneksi & Antrian Offline">
-                  <span class="text-base">${state.online ? '🔔' : '📡'}</span>
+                <button onclick="GVApp.showOfflineQueueModal()" class="relative w-10 h-10 rounded-full bg-white border border-emerald-900/8 flex items-center justify-center text-[#154D34] shadow-xs" title="Status Koneksi & Antrian Offline">
+                  ${state.online ? gvIcon('bell', 18) : gvIcon('wifi-off', 18)}
                   ${qCount > 0 ? `<span class="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-amber-500 text-white text-[10px] font-bold flex items-center justify-center">${qCount}</span>` : ''}
                   ${!state.online ? `<span class="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-red-500 border-2 border-white"></span>` : ''}
                 </button>` : `
@@ -1387,19 +1419,19 @@ window.addEventListener('error', function(e) {
         ${isAuth ? `
         <nav class="no-print lg:hidden mobile-bottom-nav flex items-center justify-around px-2">
           <button class="mobile-nav-btn ${state.view === 'home' ? 'active' : ''}" onclick="GVApp.navigate('home')">
-            <span class="text-xl leading-none">🌿</span><span>Beranda</span>
+            ${gvIcon('home', 20)}<span>Beranda</span>
           </button>
           <button class="mobile-nav-btn ${state.view === 'add-plant' ? 'active' : ''}" onclick="GVApp.navigate('add-plant')">
-            <span class="text-xl leading-none">➕</span><span>Tanam</span>
+            ${gvIcon('plus', 20)}<span>Tanam</span>
           </button>
           <button class="mobile-nav-btn ${state.view === 'map' ? 'active' : ''}" onclick="GVApp.navigate('map')">
-            <span class="text-xl leading-none">🗺️</span><span>Peta</span>
+            ${gvIcon('map', 20)}<span>Peta</span>
           </button>
           <button class="mobile-nav-btn ${state.view === 'dashboard' ? 'active' : ''}" onclick="GVApp.navigate('dashboard')">
-            <span class="text-xl leading-none">📊</span><span>Insights</span>
+            ${gvIcon('chart', 20)}<span>Insights</span>
           </button>
           <button class="mobile-nav-btn ${state.view === 'admin' || state.view === 'print-qr' ? 'active' : ''}" onclick="GVApp.navigate('${isAdmin ? 'admin' : 'print-qr'}')">
-            <span class="text-xl leading-none">${isAdmin ? '⚙️' : '🏷️'}</span><span>${isAdmin ? 'Admin' : 'QR'}</span>
+            ${isAdmin ? gvIcon('settings', 20) : gvIcon('qr', 20)}<span>${isAdmin ? 'Admin' : 'QR'}</span>
           </button>
         </nav>` : ''}
       </div>`;
@@ -1412,7 +1444,7 @@ window.addEventListener('error', function(e) {
         <div class="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
           <!-- Left Botanical Showcase (Desktop & Mobile header) -->
           <div class="gv-hero-card p-8 sm:p-10 flex flex-col items-center justify-center text-center relative overflow-hidden">
-            <div class="botanical-orb mb-6"></div>
+            <div class="botanical-orb mb-6">${brandLogo()}</div>
             <div class="text-xs font-bold uppercase tracking-widest text-[#2FA36B] mb-2">Grow Vegetation</div>
             <h1 class="text-2xl sm:text-3xl font-extrabold text-[#11221A] leading-tight mb-3">
               Pantau setiap titik revegetasi agar tumbuh optimal.
@@ -1449,8 +1481,8 @@ window.addEventListener('error', function(e) {
             <div class="mt-6 pt-5 border-t border-emerald-900/8">
               <div class="text-xs font-bold text-[#647A6E] mb-2.5">Akses Cepat Mode Preview Lokal:</div>
               <div class="grid grid-cols-2 gap-2">
-                <button type="button" onclick="GVApp.quickFillLogin('admin','admin123')" class="gv-btn-soft !min-h-[40px] !text-xs">🔑 Admin (admin)</button>
-                <button type="button" onclick="GVApp.quickFillLogin('petugas','petugas123')" class="gv-btn-soft !min-h-[40px] !text-xs">🌿 Petugas (petugas)</button>
+                <button type="button" onclick="GVApp.quickFillLogin('admin','admin123')" class="gv-btn-soft !min-h-[40px] !text-xs">${gvIcon('key', 15)} Admin (admin)</button>
+                <button type="button" onclick="GVApp.quickFillLogin('petugas','petugas123')" class="gv-btn-soft !min-h-[40px] !text-xs">${gvIcon('sprout', 15)} Petugas (petugas)</button>
               </div>
               <button type="button" onclick="GVApp.openPlant('GV-A01-0001')" class="w-full mt-2.5 text-xs font-semibold text-[#2FA36B] hover:underline">
                 Atau coba lihat halaman publik hasil scan QR (GV-A01-0001) →
@@ -1484,7 +1516,7 @@ window.addEventListener('error', function(e) {
               <h2 class="text-2xl sm:text-3xl font-extrabold text-[#11221A]">Kesehatan Lahan</h2>
               <p class="text-sm text-[#4A6357] mt-0.5">${state.bloks.length} blok aktif • ${ov.totalTitik} total titik tanam</p>
             </div>
-            <button onclick="GVApp.navigate('dashboard', {forceRefresh:true})" class="w-10 h-10 rounded-full bg-white/80 hover:bg-white flex items-center justify-center text-[#154D34] shadow-xs" title="Lihat Dashboard">↗</button>
+            <button onclick="GVApp.navigate('dashboard', {forceRefresh:true})" class="w-10 h-10 rounded-full bg-white/80 hover:bg-white flex items-center justify-center text-[#154D34] shadow-xs" title="Lihat Dashboard">${gvIcon('arrow-up-right', 18)}</button>
           </div>
 
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
@@ -1504,7 +1536,7 @@ window.addEventListener('error', function(e) {
             </div>
 
             <button onclick="GVApp.navigate('dashboard')" class="self-start sm:self-end bg-white/90 hover:bg-white px-4 py-3 rounded-2xl shadow-sm border border-emerald-900/8 flex items-center gap-3 transition">
-              <span class="w-9 h-9 rounded-full bg-[#E5F4EB] flex items-center justify-center text-lg">💧</span>
+              <span class="w-9 h-9 rounded-full bg-[#E5F4EB] text-[#154D34] flex items-center justify-center">${gvIcon('clock', 18)}</span>
               <div class="text-left">
                 <div class="text-[11px] font-semibold text-[#647A6E]">Belum dimonitor bulan ini</div>
                 <div class="text-sm font-extrabold text-[#11221A]">${ov.belumDimonitorBulanIni} titik →</div>
@@ -1529,22 +1561,22 @@ window.addEventListener('error', function(e) {
       <!-- QUICK ACTIONS -->
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 mb-6">
         <button onclick="GVApp.navigate('add-plant')" class="gv-card p-4 sm:p-5 text-left hover:border-[#2FA36B] transition group">
-          <div class="w-11 h-11 rounded-2xl bg-[#E5F4EB] text-2xl flex items-center justify-center mb-3 group-hover:scale-105 transition">🌱</div>
+          <div class="w-11 h-11 rounded-2xl bg-[#E5F4EB] text-[#154D34] flex items-center justify-center mb-3 group-hover:scale-105 transition">${gvIcon('sprout', 22)}</div>
           <div class="font-extrabold text-sm text-[#11221A]">Tambah Tanaman</div>
           <div class="text-xs text-[#647A6E] mt-0.5">Satuan atau massal</div>
         </button>
         <button onclick="GVApp.navigate('print-qr')" class="gv-card p-4 sm:p-5 text-left hover:border-[#2FA36B] transition group">
-          <div class="w-11 h-11 rounded-2xl bg-[#E5F4EB] text-2xl flex items-center justify-center mb-3 group-hover:scale-105 transition">🏷️</div>
+          <div class="w-11 h-11 rounded-2xl bg-[#E5F4EB] text-[#154D34] flex items-center justify-center mb-3 group-hover:scale-105 transition">${gvIcon('qr', 22)}</div>
           <div class="font-extrabold text-sm text-[#11221A]">Cetak Label QR</div>
           <div class="text-xs text-[#647A6E] mt-0.5">Grid A4 siap laminasi</div>
         </button>
         <button onclick="GVApp.navigate('map')" class="gv-card p-4 sm:p-5 text-left hover:border-[#2FA36B] transition group">
-          <div class="w-11 h-11 rounded-2xl bg-[#E5F4EB] text-2xl flex items-center justify-center mb-3 group-hover:scale-105 transition">🗺️</div>
+          <div class="w-11 h-11 rounded-2xl bg-[#E5F4EB] text-[#154D34] flex items-center justify-center mb-3 group-hover:scale-105 transition">${gvIcon('map', 22)}</div>
           <div class="font-extrabold text-sm text-[#11221A]">Peta & Batas Blok</div>
           <div class="text-xs text-[#647A6E] mt-0.5">GPS & poligon SHP</div>
         </button>
         <button onclick="GVApp.navigate('dashboard')" class="gv-card p-4 sm:p-5 text-left hover:border-[#2FA36B] transition group">
-          <div class="w-11 h-11 rounded-2xl bg-[#E5F4EB] text-2xl flex items-center justify-center mb-3 group-hover:scale-105 transition">📊</div>
+          <div class="w-11 h-11 rounded-2xl bg-[#E5F4EB] text-[#154D34] flex items-center justify-center mb-3 group-hover:scale-105 transition">${gvIcon('chart', 22)}</div>
           <div class="font-extrabold text-sm text-[#11221A]">Care Insights</div>
           <div class="text-xs text-[#647A6E] mt-0.5">Survival rate per blok</div>
         </button>
@@ -1571,7 +1603,7 @@ window.addEventListener('error', function(e) {
                 <span>Blok ${esc(p.kodeBlok)} • Gen ${p.generasiAktif}</span>
                 <span>${p.tinggiTerakhirCm || 0} cm</span>
               </div>
-              ${p.statusData === 'Belum Lengkap' ? '<div class="mt-2 text-[11px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-lg inline-block">⚠️ GPS/Foto belum lengkap</div>' : ''}
+              ${p.statusData === 'Belum Lengkap' ? `<div class="mt-2 text-[11px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-lg inline-flex items-center gap-1">${gvIcon('alert', 12)} GPS/Foto belum lengkap</div>` : ''}
             </div>
           `).join('')}
         </div>
@@ -1587,7 +1619,7 @@ window.addEventListener('error', function(e) {
     if (!res || !res.ok) {
       return `
         <div class="gv-card p-8 max-w-lg mx-auto text-center">
-          <div class="text-4xl mb-3">🔍</div>
+          <div class="w-14 h-14 mx-auto mb-3 rounded-2xl bg-[#E5F4EB] text-[#154D34] flex items-center justify-center">${gvIcon('search', 26)}</div>
           <h2 class="text-xl font-extrabold text-[#11221A] mb-2">Tanaman Tidak Ditemukan</h2>
           <p class="text-sm text-[#647A6E] mb-6">${esc((res && res.error) || 'Periksa kembali ID tanaman pada label QR.')}</p>
           <button onclick="GVApp.navigate('${state.user ? 'home' : 'login'}')" class="gv-btn-primary">Kembali</button>
@@ -1603,7 +1635,7 @@ window.addEventListener('error', function(e) {
     return `
       <div class="mb-4 flex items-center justify-between gap-2">
         <button onclick="GVApp.navigate('${state.user ? 'home' : 'login'}')" class="gv-btn-soft !min-h-[40px] !px-4 !text-xs">← Kembali</button>
-        ${!isPub ? `<button onclick="GVApp.navigate('print-qr', {selectIds:['${esc(p.idTanaman)}']})" class="gv-btn-soft !min-h-[40px] !px-4 !text-xs">🏷️ Cetak QR</button>` : ''}
+        ${!isPub ? `<button onclick="GVApp.navigate('print-qr', {selectIds:['${esc(p.idTanaman)}']})" class="gv-btn-soft !min-h-[40px] !px-4 !text-xs">${gvIcon('qr', 15)} Cetak QR</button>` : ''}
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -1623,7 +1655,7 @@ window.addEventListener('error', function(e) {
             <div class="w-full h-56 rounded-2xl bg-white/75 border border-emerald-900/8 overflow-hidden flex items-center justify-center mb-4">
               ${p.fotoTerakhirURL
                 ? `<img src="${esc(p.fotoTerakhirURL)}" alt="${esc(p.idTanaman)}" class="w-full h-full object-cover" />`
-                : `<div class="text-center p-4"><div class="text-5xl mb-2">🌿</div><div class="text-xs font-semibold text-[#647A6E]">Belum ada foto terbaru</div></div>`}
+                : `<div class="text-center p-4"><div class="w-16 h-16 mx-auto mb-2 p-2.5 rounded-2xl bg-[#E5F4EB]">${brandLogo()}</div><div class="text-xs font-semibold text-[#647A6E]">Belum ada foto terbaru</div></div>`}
             </div>
 
             <div class="grid grid-cols-2 gap-3 text-xs">
@@ -1648,18 +1680,18 @@ window.addEventListener('error', function(e) {
             ${isPub ? `
               <div class="mt-5 pt-4 border-t border-emerald-900/10">
                 <button onclick="GVApp.loginFromPlant('${esc(p.idTanaman)}')" class="gv-btn-primary w-full">
-                  🔐 Login untuk Input Monitoring
+                  ${gvIcon('lock', 17)} Login untuk Input Monitoring
                 </button>
               </div>` : `
               <div class="mt-5 grid grid-cols-2 gap-2.5">
-                <button onclick="GVApp.openMonitoringForm()" class="gv-btn-primary w-full">📝 Monitoring</button>
+                <button onclick="GVApp.openMonitoringForm()" class="gv-btn-primary w-full">${gvIcon('edit', 17)} Monitoring</button>
                 ${(p.statusTerakhir === 'Mati' || p.statusTerakhir === 'Sakit')
-                  ? `<button onclick="GVApp.openSulamForm()" class="gv-btn-soft w-full !bg-amber-100 !text-amber-900">🌱 Sulam</button>`
-                  : `<button onclick="GVApp.openSulamForm()" class="gv-btn-soft w-full" title="Penyulaman tersedia jika tanaman mati/sakit berat">🌱 Sulam</button>`}
+                  ? `<button onclick="GVApp.openSulamForm()" class="gv-btn-soft w-full !bg-amber-100 !text-amber-900">${gvIcon('sprout', 17)} Sulam</button>`
+                  : `<button onclick="GVApp.openSulamForm()" class="gv-btn-soft w-full" title="Penyulaman tersedia jika tanaman mati/sakit berat">${gvIcon('sprout', 17)} Sulam</button>`}
               </div>
               ${p.statusData === 'Belum Lengkap' ? `
                 <button onclick="GVApp.showCompletePlantModal()" class="mt-2.5 w-full gv-btn-soft !bg-amber-50 !text-amber-900 !border-amber-300">
-                  📍 Lengkapi GPS & Foto Awal
+                  ${gvIcon('pin', 16)} Lengkapi GPS & Foto Awal
                 </button>` : ''}`}
           </div>
 
@@ -1738,7 +1770,7 @@ window.addEventListener('error', function(e) {
           </div>` : ''}
         </div>` : `
         <div class="lg:col-span-7 gv-card p-8 flex flex-col items-center justify-center text-center">
-          <div class="botanical-orb mb-5 !w-24 !h-24"></div>
+          <div class="botanical-orb mb-5 !w-24 !h-24">${brandLogo()}</div>
           <h3 class="text-lg font-extrabold text-[#11221A] mb-2">Tampilan Informasi Publik</h3>
           <p class="text-sm text-[#647A6E] max-w-md mb-5">
             Detail koordinat GPS, riwayat monitoring bulanan, sumber bibit, serta formulir input hanya tersedia bagi petugas tim environment yang telah login.
@@ -1796,7 +1828,7 @@ window.addEventListener('error', function(e) {
           <div class="p-4 rounded-2xl bg-[#F2F8F4] border border-emerald-900/8 space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="text-xs font-extrabold text-[#11221A]">Koordinat GPS & Validasi Batas Blok</div>
-              <button type="button" onclick="GVApp.captureGpsForAddPlant()" class="gv-btn-soft !min-h-[38px] !px-3.5 !text-xs bg-white">📍 Ambil Lokasi GPS</button>
+              <button type="button" onclick="GVApp.captureGpsForAddPlant()" class="gv-btn-soft !min-h-[38px] !px-3.5 !text-xs bg-white">${gvIcon('pin', 15)} Ambil Lokasi GPS</button>
             </div>
             <div class="grid grid-cols-2 gap-3">
               <input id="ap-lat" type="number" step="any" placeholder="Latitude (mis. -1.2379)" oninput="GVApp.checkAddPlantPip()" class="gv-input !bg-white" />
@@ -1880,7 +1912,7 @@ window.addEventListener('error', function(e) {
             <h2 class="text-2xl font-extrabold text-[#11221A]">Cetak Label QR (A4)</h2>
             <p class="text-xs text-[#647A6E]">Label berisi QR, ID Tanaman, dan Kode Blok saja — siap laminasi & potong</p>
           </div>
-          <button onclick="window.print()" class="gv-btn-primary">🖨️ Cetak A4 (${itemsToPrint.length} Label)</button>
+          <button onclick="window.print()" class="gv-btn-primary">${gvIcon('printer', 18)} Cetak A4 (${itemsToPrint.length} Label)</button>
         </div>
 
         <div class="gv-card p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
@@ -1968,11 +2000,12 @@ window.addEventListener('error', function(e) {
               ${['Hidup', 'Sakit', 'Mati'].map((st, idx) => `
                 <label class="cursor-pointer">
                   <input type="radio" name="mon-status" value="${st}" ${idx === 0 ? 'checked' : ''} class="peer hidden" />
-                  <div class="min-h-[54px] rounded-2xl border-2 border-emerald-900/10 flex flex-col items-center justify-center font-extrabold text-sm transition
+                  <div class="min-h-[54px] rounded-2xl border-2 border-emerald-900/10 flex items-center justify-center gap-1.5 font-extrabold text-sm transition
                     ${st === 'Hidup' ? 'peer-checked:bg-emerald-600 peer-checked:text-white peer-checked:border-emerald-600' :
                       st === 'Sakit' ? 'peer-checked:bg-amber-500 peer-checked:text-white peer-checked:border-amber-500' :
                       'peer-checked:bg-red-600 peer-checked:text-white peer-checked:border-red-600'}">
-                    <span>${st === 'Hidup' ? '🌿' : st === 'Sakit' ? '⚠️' : '🍂'} ${st}</span>
+                    ${st === 'Hidup' ? gvIcon('home', 16) : st === 'Sakit' ? gvIcon('alert', 16) : gvIcon('dead', 16)}
+                    <span>${st}</span>
                   </div>
                 </label>
               `).join('')}
@@ -2093,7 +2126,7 @@ window.addEventListener('error', function(e) {
               <button class="${state.dashboardTab === 'tren' ? 'active' : ''}" onclick="GVApp.setDashboardTab('tren')">Tren</button>
               <button class="${state.dashboardTab === 'aksi' ? 'active' : ''}" onclick="GVApp.setDashboardTab('aksi')">Tindakan</button>
             </div>
-            <button onclick="GVApp.navigate('dashboard', {forceRefresh:true})" class="w-10 h-10 rounded-full bg-white border border-emerald-900/10 flex items-center justify-center" title="Muat Ulang">🔄</button>
+            <button onclick="GVApp.navigate('dashboard', {forceRefresh:true})" class="w-10 h-10 rounded-full bg-white border border-emerald-900/10 flex items-center justify-center text-[#154D34]" title="Muat Ulang">${gvIcon('refresh', 17)}</button>
           </div>
         </div>
 
@@ -2103,7 +2136,7 @@ window.addEventListener('error', function(e) {
           <div class="lg:col-span-7 gv-card p-6 ${state.dashboardTab === 'aksi' ? 'hidden lg:block' : ''}">
             <div class="flex items-center justify-between mb-2">
               <div class="flex items-center gap-2.5">
-                <span class="w-9 h-9 rounded-full bg-[#E5F4EB] flex items-center justify-center">🌱</span>
+                <span class="w-9 h-9 rounded-full bg-[#E5F4EB] text-[#154D34] flex items-center justify-center">${gvIcon('sprout', 18)}</span>
                 <div>
                   <div class="text-sm font-extrabold text-[#11221A]">Survival Rate per Blok</div>
                   <div class="text-xs text-[#647A6E]">Klik batang blok untuk melihat daftar tanamannya</div>
@@ -2117,7 +2150,7 @@ window.addEventListener('error', function(e) {
           <!-- 2x2 Metric Mini Cards (Ref UI Sunlight / Humidity style) -->
           <div class="lg:col-span-5 grid grid-cols-2 gap-4">
             <div class="gv-card p-5 flex flex-col justify-between">
-              <div class="flex items-center gap-2 text-xs font-bold text-[#4A6357]"><span>🌿</span> Hidup</div>
+              <div class="flex items-center gap-2 text-xs font-bold text-[#4A6357]"><span class="text-[#2FA36B]">${gvIcon('home', 16)}</span> Hidup</div>
               <div class="my-2">
                 <div class="text-3xl font-extrabold text-[#11221A]">${ov.hidup}</div>
                 <div class="text-xs text-[#647A6E]">dari ${ov.totalTitik} titik</div>
@@ -2129,7 +2162,7 @@ window.addEventListener('error', function(e) {
             </div>
 
             <div class="gv-card p-5 flex flex-col justify-between">
-              <div class="flex items-center gap-2 text-xs font-bold text-[#4A6357]"><span>⚠️</span> Sakit</div>
+              <div class="flex items-center gap-2 text-xs font-bold text-[#4A6357]"><span class="text-amber-600">${gvIcon('alert', 16)}</span> Sakit</div>
               <div class="my-2">
                 <div class="text-3xl font-extrabold text-amber-700">${ov.sakit}</div>
                 <div class="text-xs text-[#647A6E]">Perlu treatment</div>
@@ -2141,7 +2174,7 @@ window.addEventListener('error', function(e) {
             </div>
 
             <div class="gv-card p-5 flex flex-col justify-between">
-              <div class="flex items-center gap-2 text-xs font-bold text-[#4A6357]"><span>🍂</span> Mati</div>
+              <div class="flex items-center gap-2 text-xs font-bold text-[#4A6357]"><span class="text-red-600">${gvIcon('dead', 16)}</span> Mati</div>
               <div class="my-2">
                 <div class="text-3xl font-extrabold text-red-700">${ov.mati}</div>
                 <div class="text-xs text-[#647A6E]">Perlu penyulaman</div>
@@ -2153,7 +2186,7 @@ window.addEventListener('error', function(e) {
             </div>
 
             <div class="gv-card p-5 flex flex-col justify-between">
-              <div class="flex items-center gap-2 text-xs font-bold text-[#4A6357]"><span>📅</span> Belum Monitor</div>
+              <div class="flex items-center gap-2 text-xs font-bold text-[#4A6357]"><span class="text-[#154D34]">${gvIcon('calendar', 16)}</span> Belum Monitor</div>
               <div class="my-2">
                 <div class="text-3xl font-extrabold text-[#11221A]">${ov.belumDimonitorBulanIni}</div>
                 <div class="text-xs text-[#647A6E]">Bulan ${esc(d.periode)}</div>
@@ -2245,8 +2278,8 @@ window.addEventListener('error', function(e) {
             <p class="text-xs text-[#647A6E]">Gunakan tombol GPS untuk mengetahui posisi Anda terhadap poligon blok SHP</p>
           </div>
           <div class="flex gap-2">
-            <button onclick="GVApp.locateUserOnFullMap()" class="gv-btn-primary !min-h-[42px]">📍 Cek Posisi Saya</button>
-            <button onclick="GVApp.navigate('add-plant')" class="gv-btn-soft !min-h-[42px]">➕ Tambah Titik</button>
+            <button onclick="GVApp.locateUserOnFullMap()" class="gv-btn-primary !min-h-[42px]">${gvIcon('pin', 17)} Cek Posisi Saya</button>
+            <button onclick="GVApp.navigate('add-plant')" class="gv-btn-soft !min-h-[42px]">${gvIcon('plus', 17)} Tambah Titik</button>
           </div>
         </div>
 
@@ -2345,7 +2378,7 @@ window.addEventListener('error', function(e) {
 
           <!-- UNGGAH SHP BATAS BLOK (PRD 4.11) -->
           <div class="gv-card p-6 space-y-3.5">
-            <h3 class="text-base font-extrabold text-[#11221A]">🗺️ Unggah SHP Batas Blok (.zip)</h3>
+            <h3 class="text-base font-extrabold text-[#11221A] flex items-center gap-2"><span class="text-[#154D34]">${gvIcon('map', 18)}</span> Unggah SHP Batas Blok (.zip)</h3>
             <p class="text-xs text-[#647A6E]">Pilih file <code>.zip</code> berisi <code>.shp, .dbf, .shx, .prj</code> (maks. 10 MB). Konversi ke GeoJSON dilakukan di browser.</p>
             <div>
               <label class="block text-xs font-bold text-[#4A6357] mb-1">Proyeksi (jika .prj tidak ada / koordinat UTM)</label>
@@ -2548,7 +2581,7 @@ window.addEventListener('error', function(e) {
       if (confirmWrap) confirmWrap.classList.add('hidden');
     } else {
       const actual = GVMapShp.findContainingBlock(lat, lng, state.boundaries);
-      statusEl.innerHTML = '<span class="text-amber-700 font-bold">⚠️ Titik berada di LUAR batas Blok ' + esc(kodeBlok) + (actual ? ' (terdeteksi di Blok ' + esc(actual.kodeBlok) + ')' : '') + '</span>';
+      statusEl.innerHTML = '<span class="text-amber-700 font-bold inline-flex items-center gap-1">' + gvIcon('alert', 14) + ' Titik berada di LUAR batas Blok ' + esc(kodeBlok) + (actual ? ' (terdeteksi di Blok ' + esc(actual.kodeBlok) + ')' : '') + '</span>';
       if (confirmWrap) confirmWrap.classList.remove('hidden');
     }
   }
@@ -2791,7 +2824,7 @@ window.addEventListener('error', function(e) {
             <input id="cp-lat" type="number" step="any" placeholder="Latitude" class="gv-input" />
             <input id="cp-lng" type="number" step="any" placeholder="Longitude" class="gv-input" />
           </div>
-          <button type="button" onclick="GVMapShp.getCurrentPosition().then(pos=>{document.getElementById('cp-lat').value=pos.lat;document.getElementById('cp-lng').value=pos.lng;}).catch(e=>alert(e.message))" class="gv-btn-soft w-full !min-h-[40px] !text-xs">📍 Ambil GPS Otomatis</button>
+          <button type="button" onclick="GVMapShp.getCurrentPosition().then(pos=>{document.getElementById('cp-lat').value=pos.lat;document.getElementById('cp-lng').value=pos.lng;}).catch(e=>alert(e.message))" class="gv-btn-soft w-full !min-h-[40px] !text-xs">${gvIcon('pin', 15)} Ambil GPS Otomatis</button>
           <input id="cp-tinggi" type="number" value="${p.tinggiAwalCm || 40}" placeholder="Tinggi Awal (cm)" class="gv-input" />
           <input type="file" accept="image/*" capture="environment" onchange="GVApp.previewCompressedPhoto(this,'cp-prev','cp-b64')" class="gv-input !py-2" />
           <input id="cp-b64" type="hidden" />
@@ -2864,11 +2897,11 @@ window.addEventListener('error', function(e) {
         if (res.offerSulam) {
           openModal(`
             <div class="text-center space-y-4">
-              <div class="text-4xl">🍂</div>
+              <div class="w-14 h-14 mx-auto rounded-2xl bg-red-50 text-red-600 flex items-center justify-center">${gvIcon('dead', 26)}</div>
               <h3 class="text-lg font-extrabold text-[#11221A]">Tanaman Berstatus Mati</h3>
               <p class="text-sm text-[#647A6E]">Apakah Anda ingin langsung mencatat penyulaman tanaman pengganti di titik <strong>${esc(p.idTanaman)}</strong>?</p>
               <div class="flex gap-2">
-                <button onclick="GVApp.closeModal(); GVApp.openSulamForm();" class="gv-btn-primary flex-1">🌱 Ya, Sulam Sekarang</button>
+                <button onclick="GVApp.closeModal(); GVApp.openSulamForm();" class="gv-btn-primary flex-1">${gvIcon('sprout', 17)} Ya, Sulam Sekarang</button>
                 <button onclick="GVApp.closeModal(); GVApp.openPlant('${esc(p.idTanaman)}');" class="gv-btn-soft">Nanti</button>
               </div>
             </div>
@@ -2940,7 +2973,7 @@ window.addEventListener('error', function(e) {
         if (banner) {
           banner.innerHTML = blk
             ? `<span class="font-extrabold text-emerald-800">✓ Anda berada di dalam Blok ${esc(blk.kodeBlok)} (${esc(blk.namaBlok)})</span><span class="text-xs text-[#647A6E]">GPS: ${pos.lat}, ${pos.lng} (±${pos.accuracy}m)</span>`
-            : `<span class="font-bold text-amber-800">⚠️ Posisi Anda berada di luar batas poligon blok yang terdaftar</span><span class="text-xs text-[#647A6E]">GPS: ${pos.lat}, ${pos.lng} (±${pos.accuracy}m)</span>`;
+            : `<span class="font-bold text-amber-800">Posisi Anda berada di luar batas poligon blok yang terdaftar</span><span class="text-xs text-[#647A6E]">GPS: ${pos.lat}, ${pos.lng} (±${pos.accuracy}m)</span>`;
         }
       } catch (err) {
         toast(err.message, 'warning');
@@ -3131,7 +3164,7 @@ window.addEventListener('error', function(e) {
         <div id="created-qr-box" class="w-44 h-44 mx-auto p-3 rounded-2xl bg-white border border-emerald-900/10 flex items-center justify-center"></div>
         <div class="text-xs font-bold text-[#4A6357]">BLOK ${esc(kodeBlok)}</div>
         <div class="grid grid-cols-2 gap-2.5 pt-2">
-          <button onclick="GVApp.closeModal(); GVApp.navigate('print-qr', {selectIds:['${esc(id)}']});" class="gv-btn-primary">🖨️ Cetak QR</button>
+          <button onclick="GVApp.closeModal(); GVApp.navigate('print-qr', {selectIds:['${esc(id)}']});" class="gv-btn-primary">${gvIcon('printer', 17)} Cetak QR</button>
           <button onclick="GVApp.closeModal(); GVApp.openPlant('${esc(id)}');" class="gv-btn-soft">Lihat Tanaman</button>
         </div>
       </div>
