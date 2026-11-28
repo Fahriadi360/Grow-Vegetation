@@ -1,0 +1,3186 @@
+<script>
+/**
+ * Grow Vegetation Unified API Client + IndexedDB Offline Queue + Local Demo Mode.
+ * Automatically uses google.script.run when deployed on Google Apps Script,
+ * or falls back to a rich realistic Local Demo backend when opened locally in browser.
+ */
+(function(global) {
+  const API_URL = String(window.GV_API_URL || '').trim();
+  const IS_GAS = !!API_URL; // true = terhubung ke Google Apps Script API; false = mode demo lokal
+  const TOKEN_KEY = 'gv_session_token';
+  const USER_KEY = 'gv_session_user';
+  const DEMO_DB_KEY = 'gv_local_demo_db_v1';
+
+  /* ==================== INDEXEDDB OFFLINE QUEUE (PRD 4.10) ==================== */
+  const IDB_NAME = 'GrowVegetationOfflineDB';
+  const IDB_STORE = 'pendingQueue';
+
+  function openOfflineDB() {
+    return new Promise((resolve) => {
+      if (!window.indexedDB) return resolve(null);
+      let settled = false;
+      const timer = setTimeout(() => { if (!settled) { settled = true; resolve(null); } }, 1500);
+      try {
+        const req = indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = (e) => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) {
+            db.createObjectStore(IDB_STORE, { keyPath: 'queueId' });
+          }
+        };
+        req.onsuccess = () => { if (!settled) { settled = true; clearTimeout(timer); resolve(req.result); } };
+        req.onerror = () => { if (!settled) { settled = true; clearTimeout(timer); resolve(null); } };
+        req.onblocked = () => { if (!settled) { settled = true; clearTimeout(timer); resolve(null); } };
+      } catch (e) {
+        if (!settled) { settled = true; clearTimeout(timer); resolve(null); }
+      }
+    });
+  }
+
+  async function enqueueOffline(action, payload, label) {
+    const db = await openOfflineDB();
+    if (!db) throw new Error('IndexedDB tidak didukung di browser ini.');
+    const item = {
+      queueId: 'Q-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7),
+      action: action,
+      payload: payload,
+      label: label || action,
+      createdAt: new Date().toISOString()
+    };
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(item);
+      tx.oncomplete = () => resolve(item);
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  async function getOfflineQueue() {
+    const db = await openOfflineDB();
+    if (!db) return [];
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function removeOfflineItem(queueId) {
+    const db = await openOfflineDB();
+    if (!db) return;
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).delete(queueId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  /* ==================== LOCAL DEMO BACKEND (FOR DESKTOP/MOBILE PREVIEW) ==================== */
+  function createSeedDemoDb() {
+    const today = new Date().toISOString().slice(0, 10);
+    const currMonth = today.slice(0, 7);
+    const prevMonthDate = new Date();
+    prevMonthDate.setMonth(prevMonthDate.getMonth() - 1);
+    const prevMonth = prevMonthDate.toISOString().slice(0, 7);
+
+    // Sample realistic GeoJSON polygons for Blok A01, B02, C03 (Kalimantan reclamation area)
+    const polyA01 = {
+      type: 'FeatureCollection',
+      features: [{
+        type: 'Feature',
+        properties: { KODE_BLOK: 'A01', NAMA: 'Blok Reklamasi Utara A01' },
+        geometry: {
+          type: 'Polygon',
+          coordinates: [[[116.8505, -1.2360], [116.8555, -1.2360], [116.8555, -1.2398], [116.8505, -1.2398], [116.8505, -1.2360]]]
+        }
+      }]
+    };
+    const polyB02 = {
+      type: 'FeatureCollection',
+      features: [{
+        type: 'Feature',
+        properties: { KODE_BLOK: 'B02', NAMA: 'Blok Reklamasi Timur B02' },
+        geometry: {
+          type: 'Polygon',
+          coordinates: [[[116.8562, -1.2370], [116.8615, -1.2370], [116.8615, -1.2412], [116.8562, -1.2412], [116.8562, -1.2370]]]
+        }
+      }]
+    };
+    const polyC03 = {
+      type: 'FeatureCollection',
+      features: [{
+        type: 'Feature',
+        properties: { KODE_BLOK: 'C03', NAMA: 'Blok Lereng Selatan C03' },
+        geometry: {
+          type: 'Polygon',
+          coordinates: [[[116.8510, -1.2405], [116.8558, -1.2405], [116.8558, -1.2442], [116.8510, -1.2442], [116.8510, -1.2405]]]
+        }
+      }]
+    };
+
+    const bloks = [
+      { kodeBlok: 'A01', namaBlok: 'Blok Reklamasi Utara A01', luasHa: 4.5, targetJumlahTitik: 2800, geoJsonFileId: 'demo-a01', pusatLat: -1.2379, pusatLng: 116.8530, shpDiunggahOleh: 'admin', shpDiunggahPada: today, keterangan: 'Area revegetasi fase 1' },
+      { kodeBlok: 'B02', namaBlok: 'Blok Reklamasi Timur B02', luasHa: 3.2, targetJumlahTitik: 2000, geoJsonFileId: 'demo-b02', pusatLat: -1.2391, pusatLng: 116.8588, shpDiunggahOleh: 'admin', shpDiunggahPada: today, keterangan: 'Area lereng timur' },
+      { kodeBlok: 'C03', namaBlok: 'Blok Lereng Selatan C03', luasHa: 2.8, targetJumlahTitik: 1750, geoJsonFileId: 'demo-c03', pusatLat: -1.2423, pusatLng: 116.8534, shpDiunggahOleh: 'admin', shpDiunggahPada: today, keterangan: 'Area penyangga drainase' }
+    ];
+
+    const jenisList = [
+      { kodeJenis: 'SGN', namaLokal: 'Sengon', namaLatin: 'Falcataria moluccana', keterangan: 'Tanaman pionir cepat tumbuh' },
+      { kodeJenis: 'TRM', namaLokal: 'Trembesi', namaLatin: 'Samanea saman', keterangan: 'Peneduh dan penahan erosi' },
+      { kodeJenis: 'MHN', namaLokal: 'Mahoni', namaLatin: 'Swietenia macrophylla', keterangan: 'Tanaman sisipan jangka panjang' },
+      { kodeJenis: 'MRN', namaLokal: 'Meranti', namaLatin: 'Shorea spp.', keterangan: 'Tanaman lokal klimaks' }
+    ];
+
+    const plants = [
+      { idTanaman: 'GV-A01-0001', kodeBlok: 'A01', kodeJenis: 'SGN', tglTanamPertama: '2026-05-12', tglTanamGenerasiAktif: '2026-05-12', lat: -1.2374, lng: 116.8524, tinggiAwalCm: 45, sumberBibit: 'Nursery Internal Site', fotoAwalURL: '', catatan: 'Pertumbuhan sangat baik di tanah pucuk', generasiAktif: 1, jumlahPenyulaman: 0, statusTerakhir: 'Hidup', tglMonitorTerakhir: today, tinggiTerakhirCm: 142, fotoTerakhirURL: '', statusData: 'Lengkap', dibuatOleh: 'petugas', dibuatPada: '2026-05-12T08:30:00' },
+      { idTanaman: 'GV-A01-0002', kodeBlok: 'A01', kodeJenis: 'TRM', tglTanamPertama: '2026-05-12', tglTanamGenerasiAktif: '2026-05-12', lat: -1.2378, lng: 116.8532, tinggiAwalCm: 50, sumberBibit: 'Nursery Internal Site', fotoAwalURL: '', catatan: 'Daun agak menguning di pucuk, perlu pupuk NPK', generasiAktif: 1, jumlahPenyulaman: 0, statusTerakhir: 'Sakit', tglMonitorTerakhir: today, tinggiTerakhirCm: 98, fotoTerakhirURL: '', statusData: 'Lengkap', dibuatOleh: 'petugas', dibuatPada: '2026-05-12T08:40:00' },
+      { idTanaman: 'GV-A01-0003', kodeBlok: 'A01', kodeJenis: 'MHN', tglTanamPertama: '2026-05-13', tglTanamGenerasiAktif: '2026-08-18', lat: -1.2385, lng: 116.8540, tinggiAwalCm: 40, sumberBibit: 'Mitra Bibit Lokal', fotoAwalURL: '', catatan: 'Hasil sulaman generasi 2, mulai bertunas', generasiAktif: 2, jumlahPenyulaman: 1, statusTerakhir: 'Hidup', tglMonitorTerakhir: today, tinggiTerakhirCm: 74, fotoTerakhirURL: '', statusData: 'Lengkap', dibuatOleh: 'petugas', dibuatPada: '2026-05-13T09:10:00' },
+      { idTanaman: 'GV-A01-0004', kodeBlok: 'A01', kodeJenis: 'SGN', tglTanamPertama: '2026-05-14', tglTanamGenerasiAktif: '2026-05-14', lat: -1.2389, lng: 116.8518, tinggiAwalCm: 48, sumberBibit: 'Nursery Internal Site', fotoAwalURL: '', catatan: 'Batang kering akibat genangan', generasiAktif: 1, jumlahPenyulaman: 0, statusTerakhir: 'Mati', tglMonitorTerakhir: today, tinggiTerakhirCm: 62, fotoTerakhirURL: '', statusData: 'Lengkap', dibuatOleh: 'petugas', dibuatPada: '2026-05-14T10:00:00' },
+      { idTanaman: 'GV-B02-0001', kodeBlok: 'B02', kodeJenis: 'MRN', tglTanamPertama: '2026-06-02', tglTanamGenerasiAktif: '2026-06-02', lat: -1.2382, lng: 116.8581, tinggiAwalCm: 38, sumberBibit: 'Balai Benih Kehutanan', fotoAwalURL: '', catatan: 'Ternaungi dengan baik oleh cover crop', generasiAktif: 1, jumlahPenyulaman: 0, statusTerakhir: 'Hidup', tglMonitorTerakhir: today, tinggiTerakhirCm: 88, fotoTerakhirURL: '', statusData: 'Lengkap', dibuatOleh: 'petugas', dibuatPada: '2026-06-02T08:15:00' },
+      { idTanaman: 'GV-B02-0002', kodeBlok: 'B02', kodeJenis: 'SGN', tglTanamPertama: '2026-06-02', tglTanamGenerasiAktif: '2026-06-02', lat: -1.2396, lng: 116.8595, tinggiAwalCm: 42, sumberBibit: 'Nursery Internal Site', fotoAwalURL: '', catatan: 'Belum dimonitor bulan ini', generasiAktif: 1, jumlahPenyulaman: 0, statusTerakhir: 'Hidup', tglMonitorTerakhir: prevMonth + '-15', tinggiTerakhirCm: 115, fotoTerakhirURL: '', statusData: 'Lengkap', dibuatOleh: 'petugas', dibuatPada: '2026-06-02T09:00:00' },
+      { idTanaman: 'GV-B02-0003', kodeBlok: 'B02', kodeJenis: 'TRM', tglTanamPertama: '2026-06-05', tglTanamGenerasiAktif: '2026-06-05', lat: -1.2402, lng: 116.8576, tinggiAwalCm: 52, sumberBibit: 'Nursery Internal Site', fotoAwalURL: '', catatan: 'Perlu pembersihan gulma di piringan', generasiAktif: 1, jumlahPenyulaman: 0, statusTerakhir: 'Sakit', tglMonitorTerakhir: today, tinggiTerakhirCm: 81, fotoTerakhirURL: '', statusData: 'Lengkap', dibuatOleh: 'petugas', dibuatPada: '2026-06-05T10:20:00' },
+      { idTanaman: 'GV-C03-0001', kodeBlok: 'C03', kodeJenis: 'MHN', tglTanamPertama: '2026-07-01', tglTanamGenerasiAktif: '2026-07-01', lat: -1.2418, lng: 116.8531, tinggiAwalCm: 44, sumberBibit: 'Mitra Bibit Lokal', fotoAwalURL: '', catatan: 'Sehat dan tajuk rapat', generasiAktif: 1, jumlahPenyulaman: 0, statusTerakhir: 'Hidup', tglMonitorTerakhir: today, tinggiTerakhirCm: 95, fotoTerakhirURL: '', statusData: 'Lengkap', dibuatOleh: 'petugas', dibuatPada: '2026-07-01T08:00:00' },
+      { idTanaman: 'GV-C03-0002', kodeBlok: 'C03', kodeJenis: 'SGN', tglTanamPertama: '2026-07-01', tglTanamGenerasiAktif: '2026-07-01', lat: null, lng: null, tinggiAwalCm: 40, sumberBibit: 'Nursery Internal Site', fotoAwalURL: '', catatan: 'Titik dari input massal, lengkapi GPS saat scan', generasiAktif: 1, jumlahPenyulaman: 0, statusTerakhir: 'Hidup', tglMonitorTerakhir: '', tinggiTerakhirCm: 40, fotoTerakhirURL: '', statusData: 'Belum Lengkap', dibuatOleh: 'admin', dibuatPada: '2026-07-01T08:05:00' }
+    ];
+
+    const monitoring = [
+      { idMonitoring: 'MON-101', idTanaman: 'GV-A01-0001', generasi: 1, tglMonitoring: '2026-06-15', periodeBulan: '2026-06', status: 'Hidup', tinggiCm: 62, diameterMm: 9, kondisiDaun: 'Segar', fotoURL: '', catatan: 'Adaptasi awal baik', petugas: 'petugas', dibuatPada: '2026-06-15T09:00:00' },
+      { idMonitoring: 'MON-102', idTanaman: 'GV-A01-0001', generasi: 1, tglMonitoring: '2026-07-16', periodeBulan: '2026-07', status: 'Hidup', tinggiCm: 84, diameterMm: 13, kondisiDaun: 'Segar', fotoURL: '', catatan: 'Pertumbuhan cepat', petugas: 'petugas', dibuatPada: '2026-07-16T09:00:00' },
+      { idMonitoring: 'MON-103', idTanaman: 'GV-A01-0001', generasi: 1, tglMonitoring: '2026-08-18', periodeBulan: '2026-08', status: 'Hidup', tinggiCm: 105, diameterMm: 17, kondisiDaun: 'Segar', fotoURL: '', catatan: 'Tajuk melebar', petugas: 'petugas', dibuatPada: '2026-08-18T09:00:00' },
+      { idMonitoring: 'MON-104', idTanaman: 'GV-A01-0001', generasi: 1, tglMonitoring: '2026-09-20', periodeBulan: '2026-09', status: 'Hidup', tinggiCm: 121, diameterMm: 21, kondisiDaun: 'Segar', fotoURL: '', catatan: 'Bebas hama', petugas: 'petugas', dibuatPada: '2026-09-20T09:00:00' },
+      { idMonitoring: 'MON-105', idTanaman: 'GV-A01-0001', generasi: 1, tglMonitoring: '2026-10-19', periodeBulan: '2026-10', status: 'Hidup', tinggiCm: 134, diameterMm: 24, kondisiDaun: 'Segar', fotoURL: '', catatan: 'Stabil', petugas: 'petugas', dibuatPada: '2026-10-19T09:00:00' },
+      { idMonitoring: 'MON-106', idTanaman: 'GV-A01-0001', generasi: 1, tglMonitoring: today, periodeBulan: currMonth, status: 'Hidup', tinggiCm: 142, diameterMm: 26.5, kondisiDaun: 'Segar', fotoURL: '', catatan: 'Kondisi prima', petugas: 'petugas', dibuatPada: today + 'T09:15:00' },
+      { idMonitoring: 'MON-107', idTanaman: 'GV-A01-0002', generasi: 1, tglMonitoring: today, periodeBulan: currMonth, status: 'Sakit', tinggiCm: 98, diameterMm: 16, kondisiDaun: 'Menguning', fotoURL: '', catatan: 'Klorosis ringan, rekomendasi pemupukan', petugas: 'petugas', dibuatPada: today + 'T09:30:00' },
+      { idMonitoring: 'MON-108', idTanaman: 'GV-A01-0004', generasi: 1, tglMonitoring: today, periodeBulan: currMonth, status: 'Mati', tinggiCm: 62, diameterMm: 8, kondisiDaun: 'Gugur', fotoURL: '', catatan: 'Kering total, jadwalkan penyulaman', petugas: 'petugas', dibuatPada: today + 'T09:45:00' }
+    ];
+
+    const penyulaman = [
+      { idPenyulaman: 'SUL-881A2B', idTanaman: 'GV-A01-0003', generasiLama: 1, generasiBaru: 2, tglMati: '2026-08-10', tglSulam: '2026-08-18', jenisLama: 'SGN', jenisBaru: 'MHN', fotoAwalBaruURL: '', petugas: 'petugas' }
+    ];
+
+    const trends = [
+      { periode: '2026-06', kodeBlok: 'ALL', totalTitik: 7, hidup: 6, sakit: 1, mati: 0, survivalRate: 85.7 },
+      { periode: '2026-07', kodeBlok: 'ALL', totalTitik: 9, hidup: 7, sakit: 1, mati: 1, survivalRate: 77.8 },
+      { periode: '2026-08', kodeBlok: 'ALL', totalTitik: 9, hidup: 8, sakit: 1, mati: 0, survivalRate: 88.9 },
+      { periode: '2026-09', kodeBlok: 'ALL', totalTitik: 9, hidup: 7, sakit: 2, mati: 0, survivalRate: 77.8 },
+      { periode: '2026-10', kodeBlok: 'ALL', totalTitik: 9, hidup: 7, sakit: 1, mati: 1, survivalRate: 77.8 },
+      { periode: currMonth, kodeBlok: 'ALL', totalTitik: 9, hidup: 6, sakit: 2, mati: 1, survivalRate: 66.7 }
+    ];
+
+    const users = [
+      { username: 'admin', namaLengkap: 'Raka Pratama (Koordinator)', password: 'admin123', role: 'Admin', aktif: true, dibuatPada: '2026-05-01T08:00:00', loginTerakhir: today + 'T08:00:00' },
+      { username: 'petugas', namaLengkap: 'Budi Santoso (Lapangan)', password: 'petugas123', role: 'Pengguna', aktif: true, dibuatPada: '2026-05-02T08:00:00', loginTerakhir: today + 'T07:45:00' }
+    ];
+
+    const auditLogs = [
+      { waktu: today + 'T08:05:00', username: 'admin', aksi: 'UPLOAD_SHP', target: 'A01,B02,C03', detail: 'Unggah batas SHP 3 blok reklamasi' },
+      { waktu: '2026-08-18T10:12:00', username: 'admin', aksi: 'CREATE_USER', target: 'petugas', detail: 'Role: Pengguna' }
+    ];
+
+    return {
+      bloks, jenisList, plants, monitoring, penyulaman, trends, users, auditLogs,
+      boundaries: { A01: polyA01, B02: polyB02, C03: polyC03 }
+    };
+  }
+
+  function loadDemoDb() {
+    try {
+      const raw = localStorage.getItem(DEMO_DB_KEY);
+      if (raw) return JSON.parse(raw);
+    } catch (e) {}
+    const seeded = createSeedDemoDb();
+    saveDemoDb(seeded);
+    return seeded;
+  }
+
+  function saveDemoDb(db) {
+    try { localStorage.setItem(DEMO_DB_KEY, JSON.stringify(db)); } catch (e) {}
+  }
+
+  function getSessionUserLocal() {
+    try {
+      const raw = localStorage.getItem(USER_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) { return null; }
+  }
+
+  async function mockCall(fnName, args) {
+    await new Promise((r) => setTimeout(r, 120));
+    const db = loadDemoDb();
+    const today = new Date().toISOString().slice(0, 10);
+    const currMonth = today.slice(0, 7);
+    const sessionUser = getSessionUserLocal();
+    const blokMap = Object.fromEntries(db.bloks.map(b => [b.kodeBlok, b]));
+    const jenisMap = Object.fromEntries(db.jenisList.map(j => [j.kodeJenis, j]));
+
+    if (fnName === 'apiLogin') {
+      const [username, password] = args;
+      const u = db.users.find(x => x.username.toLowerCase() === String(username).trim().toLowerCase() && x.password === password && x.aktif);
+      if (!u) return { ok: false, error: 'Username atau password salah. (Demo: admin/admin123 atau petugas/petugas123)' };
+      const user = { username: u.username, namaLengkap: u.namaLengkap, role: u.role, loginAt: new Date().toISOString() };
+      return { ok: true, token: 'demo-token-' + u.username, user };
+    }
+
+    if (fnName === 'apiLogout') return { ok: true };
+
+    if (fnName === 'apiCheckSession') {
+      return sessionUser ? { ok: true, user: sessionUser } : { ok: false, expired: true };
+    }
+
+    if (fnName === 'apiGetBootstrap') {
+      return {
+        ok: true,
+        user: args[0] ? sessionUser : null,
+        bloks: db.bloks,
+        jenisList: db.jenisList,
+        webAppUrl: window.location.href.split('?')[0]
+      };
+    }
+
+    if (fnName === 'apiGetPlant') {
+      const [plantId, token] = args;
+      const id = String(plantId || '').trim().toUpperCase();
+      const p = db.plants.find(x => x.idTanaman === id);
+      if (!p) return { ok: false, notFound: true, error: 'Tanaman dengan ID ' + id + ' tidak ditemukan.' };
+      const b = blokMap[p.kodeBlok] || { namaBlok: p.kodeBlok };
+      const j = jenisMap[p.kodeJenis] || { namaLokal: p.kodeJenis, namaLatin: '' };
+      const pub = {
+        idTanaman: p.idTanaman, kodeBlok: p.kodeBlok, namaBlok: b.namaBlok,
+        kodeJenis: p.kodeJenis, namaJenis: j.namaLokal, namaLatin: j.namaLatin,
+        tglTanamGenerasiAktif: p.tglTanamGenerasiAktif, statusTerakhir: p.statusTerakhir,
+        tglMonitorTerakhir: p.tglMonitorTerakhir, tinggiTerakhirCm: p.tinggiTerakhirCm,
+        fotoTerakhirURL: p.fotoTerakhirURL || p.fotoAwalURL, generasiAktif: p.generasiAktif
+      };
+      if (!token || !sessionUser) return { ok: true, isPublic: true, plant: pub };
+      const history = db.monitoring.filter(m => m.idTanaman === id).slice(-12).reverse();
+      const penyulaman = db.penyulaman.filter(s => s.idTanaman === id).reverse();
+      return { ok: true, isPublic: false, plant: Object.assign({}, p, pub), history, penyulaman };
+    }
+
+    if (fnName === 'apiListPlants') {
+      const [, f = {}] = args;
+      const q = String(f.query || '').trim().toUpperCase();
+      let items = db.plants.slice().reverse().filter(p => {
+        if (f.kodeBlok && p.kodeBlok !== f.kodeBlok) return false;
+        if (f.status && p.statusTerakhir !== f.status) return false;
+        if (q && !p.idTanaman.includes(q) && !p.kodeBlok.includes(q)) return false;
+        if (f.rangeStart && p.idTanaman < f.rangeStart.toUpperCase()) return false;
+        if (f.rangeEnd && p.idTanaman > f.rangeEnd.toUpperCase()) return false;
+        return true;
+      }).map(p => Object.assign({}, p, { namaJenis: (jenisMap[p.kodeJenis] || {}).namaLokal || p.kodeJenis }));
+      return { ok: true, items: items.slice(0, f.limit || 200), total: items.length };
+    }
+
+    if (fnName === 'apiAddPlant') {
+      const [, payload] = args;
+      const prefix = 'GV-' + payload.kodeBlok + '-';
+      let max = 0;
+      db.plants.forEach(p => {
+        if (p.idTanaman.startsWith(prefix)) {
+          const n = parseInt(p.idTanaman.slice(prefix.length), 10);
+          if (n > max) max = n;
+        }
+      });
+      const id = prefix + String(max + 1).padStart(4, '0');
+      const newPlant = {
+        idTanaman: id, kodeBlok: payload.kodeBlok, kodeJenis: payload.kodeJenis,
+        tglTanamPertama: payload.tglTanam || today, tglTanamGenerasiAktif: payload.tglTanam || today,
+        lat: payload.lat !== '' ? Number(payload.lat) : null, lng: payload.lng !== '' ? Number(payload.lng) : null,
+        tinggiAwalCm: Number(payload.tinggiAwalCm || 0), sumberBibit: payload.sumberBibit || '',
+        fotoAwalURL: payload.fotoBase64 || '', catatan: payload.catatan || '',
+        generasiAktif: 1, jumlahPenyulaman: 0, statusTerakhir: 'Hidup',
+        tglMonitorTerakhir: '', tinggiTerakhirCm: Number(payload.tinggiAwalCm || 0),
+        fotoTerakhirURL: payload.fotoBase64 || '', statusData: 'Lengkap',
+        dibuatOleh: sessionUser ? sessionUser.username : 'demo', dibuatPada: new Date().toISOString()
+      };
+      db.plants.push(newPlant);
+      saveDemoDb(db);
+      return { ok: true, idTanaman: id, kodeBlok: payload.kodeBlok };
+    }
+
+    if (fnName === 'apiAddPlantsBatch') {
+      const [, payload] = args;
+      const prefix = 'GV-' + payload.kodeBlok + '-';
+      let max = 0;
+      db.plants.forEach(p => {
+        if (p.idTanaman.startsWith(prefix)) {
+          const n = parseInt(p.idTanaman.slice(prefix.length), 10);
+          if (n > max) max = n;
+        }
+      });
+      const ids = [];
+      const count = Math.min(Math.max(parseInt(payload.jumlah, 10) || 1, 1), 200);
+      for (let i = 1; i <= count; i++) {
+        const id = prefix + String(max + i).padStart(4, '0');
+        ids.push(id);
+        db.plants.push({
+          idTanaman: id, kodeBlok: payload.kodeBlok, kodeJenis: payload.kodeJenis,
+          tglTanamPertama: payload.tglTanam || today, tglTanamGenerasiAktif: payload.tglTanam || today,
+          lat: null, lng: null, tinggiAwalCm: Number(payload.tinggiAwalCm || 0),
+          sumberBibit: payload.sumberBibit || '', fotoAwalURL: '', catatan: '',
+          generasiAktif: 1, jumlahPenyulaman: 0, statusTerakhir: 'Hidup',
+          tglMonitorTerakhir: '', tinggiTerakhirCm: Number(payload.tinggiAwalCm || 0),
+          fotoTerakhirURL: '', statusData: 'Belum Lengkap',
+          dibuatOleh: sessionUser ? sessionUser.username : 'demo', dibuatPada: new Date().toISOString()
+        });
+      }
+      saveDemoDb(db);
+      return { ok: true, count: ids.length, startId: ids[0], endId: ids[ids.length - 1], ids, kodeBlok: payload.kodeBlok };
+    }
+
+    if (fnName === 'apiCompletePlantData') {
+      const [, payload] = args;
+      const p = db.plants.find(x => x.idTanaman === payload.idTanaman);
+      if (!p) throw new Error('Tanaman tidak ditemukan.');
+      if (payload.lat !== '') p.lat = Number(payload.lat);
+      if (payload.lng !== '') p.lng = Number(payload.lng);
+      if (payload.tinggiAwalCm !== '') { p.tinggiAwalCm = Number(payload.tinggiAwalCm); p.tinggiTerakhirCm = Number(payload.tinggiAwalCm); }
+      if (payload.fotoBase64) { p.fotoAwalURL = payload.fotoBase64; p.fotoTerakhirURL = payload.fotoBase64; }
+      if (payload.catatan !== undefined) p.catatan = payload.catatan;
+      p.statusData = 'Lengkap';
+      saveDemoDb(db);
+      return { ok: true, idTanaman: p.idTanaman };
+    }
+
+    if (fnName === 'apiAddMonitoring') {
+      const [, payload] = args;
+      const p = db.plants.find(x => x.idTanaman === payload.idTanaman);
+      if (!p) throw new Error('Tanaman tidak ditemukan.');
+      if (db.monitoring.some(m => m.idMonitoring === payload.idMonitoring)) {
+        return { ok: true, duplicateIdempotent: true, idTanaman: p.idTanaman, status: payload.status };
+      }
+      const tgl = payload.tglMonitoring || today;
+      const periode = tgl.slice(0, 7);
+      if (p.tglMonitorTerakhir && p.tglMonitorTerakhir.slice(0, 7) === periode && !payload.confirmDuplicate) {
+        return { ok: false, duplicateMonth: true, error: 'Titik ' + p.idTanaman + ' sudah dimonitor pada periode ' + periode + '. Lanjutkan sebagai catatan tambahan?' };
+      }
+      db.monitoring.push({
+        idMonitoring: payload.idMonitoring || ('MON-' + Date.now()),
+        idTanaman: p.idTanaman, generasi: p.generasiAktif, tglMonitoring: tgl, periodeBulan: periode,
+        status: payload.status, tinggiCm: Number(payload.tinggiCm || 0), diameterMm: Number(payload.diameterMm || 0),
+        kondisiDaun: payload.kondisiDaun || 'Segar', fotoURL: payload.fotoBase64 || '',
+        catatan: payload.catatan || '', petugas: sessionUser ? sessionUser.username : 'petugas',
+        dibuatPada: new Date().toISOString()
+      });
+      p.statusTerakhir = payload.status;
+      p.tglMonitorTerakhir = tgl;
+      p.tinggiTerakhirCm = Number(payload.tinggiCm || 0);
+      if (payload.fotoBase64) p.fotoTerakhirURL = payload.fotoBase64;
+      saveDemoDb(db);
+      return { ok: true, idTanaman: p.idTanaman, status: payload.status, offerSulam: payload.status === 'Mati' };
+    }
+
+    if (fnName === 'apiAddPenyulaman') {
+      const [, payload] = args;
+      const p = db.plants.find(x => x.idTanaman === payload.idTanaman);
+      if (!p) throw new Error('Tanaman tidak ditemukan.');
+      const genLama = p.generasiAktif;
+      const genBaru = genLama + 1;
+      db.penyulaman.push({
+        idPenyulaman: 'SUL-' + Date.now().toString(36).toUpperCase(),
+        idTanaman: p.idTanaman, generasiLama: genLama, generasiBaru: genBaru,
+        tglMati: p.tglMonitorTerakhir || today, tglSulam: payload.tglSulam || today,
+        jenisLama: p.kodeJenis, jenisBaru: payload.kodeJenisBaru,
+        fotoAwalBaruURL: payload.fotoBase64 || '', petugas: sessionUser ? sessionUser.username : 'petugas'
+      });
+      p.kodeJenis = payload.kodeJenisBaru;
+      p.tglTanamGenerasiAktif = payload.tglSulam || today;
+      p.tinggiAwalCm = Number(payload.tinggiAwalCm || 0);
+      p.tinggiTerakhirCm = Number(payload.tinggiAwalCm || 0);
+      p.sumberBibit = payload.sumberBibit || '';
+      if (payload.fotoBase64) { p.fotoAwalURL = payload.fotoBase64; p.fotoTerakhirURL = payload.fotoBase64; }
+      p.generasiAktif = genBaru;
+      p.jumlahPenyulaman = (p.jumlahPenyulaman || 0) + 1;
+      p.statusTerakhir = 'Hidup';
+      saveDemoDb(db);
+      return { ok: true, idTanaman: p.idTanaman, generasiBaru: genBaru };
+    }
+
+    if (fnName === 'apiGetDashboard') {
+      const statsMap = {};
+      db.bloks.forEach(b => {
+        statsMap[b.kodeBlok] = {
+          kodeBlok: b.kodeBlok, namaBlok: b.namaBlok, luasHa: b.luasHa, targetTitik: b.targetJumlahTitik,
+          totalTitik: 0, hidup: 0, sakit: 0, mati: 0, belumDimonitorBulanIni: 0, survivalRate: 0, totalPenyulaman: 0
+        };
+      });
+      const sakit = [], mati = [], belumMonitor = [];
+      let grandTotal = 0, grandHidup = 0, grandSakit = 0, grandMati = 0, grandBelum = 0, grandSulam = 0;
+
+      db.plants.forEach(p => {
+        const s = statsMap[p.kodeBlok] || (statsMap[p.kodeBlok] = { kodeBlok: p.kodeBlok, namaBlok: p.kodeBlok, luasHa: 0, targetTitik: 0, totalTitik: 0, hidup: 0, sakit: 0, mati: 0, belumDimonitorBulanIni: 0, survivalRate: 0, totalPenyulaman: 0 });
+        s.totalTitik++; grandTotal++;
+        s.totalPenyulaman += (p.jumlahPenyulaman || 0); grandSulam += (p.jumlahPenyulaman || 0);
+        const item = { idTanaman: p.idTanaman, kodeBlok: p.kodeBlok, namaJenis: (jenisMap[p.kodeJenis] || {}).namaLokal || p.kodeJenis, tglMonitorTerakhir: p.tglMonitorTerakhir || 'Belum pernah', tinggiCm: p.tinggiTerakhirCm, status: p.statusTerakhir };
+        if (p.statusTerakhir === 'Hidup') { s.hidup++; grandHidup++; }
+        else if (p.statusTerakhir === 'Sakit') { s.sakit++; grandSakit++; sakit.push(item); }
+        else if (p.statusTerakhir === 'Mati') { s.mati++; grandMati++; mati.push(item); }
+        if (!p.tglMonitorTerakhir || p.tglMonitorTerakhir.slice(0, 7) !== currMonth) {
+          s.belumDimonitorBulanIni++; grandBelum++; belumMonitor.push(item);
+        }
+      });
+
+      const perBlok = Object.values(statsMap).map(s => {
+        s.survivalRate = s.totalTitik > 0 ? Math.round((s.hidup / s.totalTitik) * 1000) / 10 : 0;
+        return s;
+      });
+      const overallSR = grandTotal > 0 ? Math.round((grandHidup / grandTotal) * 1000) / 10 : 0;
+      const trends = db.trends.slice(0, -1).concat([{ periode: currMonth, kodeBlok: 'ALL', totalTitik: grandTotal, hidup: grandHidup, sakit: grandSakit, mati: grandMati, survivalRate: overallSR }]);
+      return {
+        ok: true, periode: currMonth, updatedAt: new Date().toISOString(),
+        overall: { totalTitik: grandTotal, hidup: grandHidup, sakit: grandSakit, mati: grandMati, belumDimonitorBulanIni: grandBelum, totalPenyulaman: grandSulam, survivalRate: overallSR },
+        perBlok, trends, actions: { sakit, mati, belumMonitor }
+      };
+    }
+
+    if (fnName === 'apiGetBlockBoundaries') {
+      const boundaries = db.bloks.filter(b => db.boundaries[b.kodeBlok]).map(b => ({
+        kodeBlok: b.kodeBlok, namaBlok: b.namaBlok, pusatLat: b.pusatLat, pusatLng: b.pusatLng, geoJson: db.boundaries[b.kodeBlok]
+      }));
+      return { ok: true, boundaries };
+    }
+
+    if (fnName === 'apiAdminListUsers') return { ok: true, users: db.users.map(u => ({ username: u.username, namaLengkap: u.namaLengkap, role: u.role, aktif: u.aktif, dibuatPada: u.dibuatPada, loginTerakhir: u.loginTerakhir })) };
+    if (fnName === 'apiAdminCreateUser') {
+      const [, p] = args;
+      if (db.users.some(u => u.username === p.username.toLowerCase())) throw new Error('Username sudah ada.');
+      db.users.push({ username: p.username.toLowerCase(), namaLengkap: p.namaLengkap, password: p.password, role: p.role, aktif: true, dibuatPada: new Date().toISOString(), loginTerakhir: '' });
+      db.auditLogs.unshift({ waktu: new Date().toISOString(), username: sessionUser.username, aksi: 'CREATE_USER', target: p.username, detail: 'Role: ' + p.role });
+      saveDemoDb(db);
+      return { ok: true };
+    }
+    if (fnName === 'apiAdminResetPassword') {
+      const [, uname, pwd] = args;
+      const u = db.users.find(x => x.username === uname);
+      if (u) u.password = pwd;
+      db.auditLogs.unshift({ waktu: new Date().toISOString(), username: sessionUser.username, aksi: 'RESET_PASSWORD', target: uname, detail: 'Reset password oleh Admin' });
+      saveDemoDb(db);
+      return { ok: true };
+    }
+    if (fnName === 'apiAdminToggleUser') {
+      const [, uname, aktif] = args;
+      const u = db.users.find(x => x.username === uname);
+      if (u) u.aktif = aktif;
+      db.auditLogs.unshift({ waktu: new Date().toISOString(), username: sessionUser.username, aksi: 'TOGGLE_USER', target: uname, detail: 'Aktif: ' + aktif });
+      saveDemoDb(db);
+      return { ok: true };
+    }
+    if (fnName === 'apiAdminSaveBlok') {
+      const [, p] = args;
+      const kode = p.kodeBlok.toUpperCase();
+      const idx = db.bloks.findIndex(b => b.kodeBlok === kode);
+      if (idx >= 0) Object.assign(db.bloks[idx], { namaBlok: p.namaBlok, luasHa: Number(p.luasHa || 0), targetJumlahTitik: Number(p.targetJumlahTitik || 0), keterangan: p.keterangan || '' });
+      else db.bloks.push({ kodeBlok: kode, namaBlok: p.namaBlok, luasHa: Number(p.luasHa || 0), targetJumlahTitik: Number(p.targetJumlahTitik || 0), geoJsonFileId: '', pusatLat: null, pusatLng: null, shpDiunggahOleh: '', shpDiunggahPada: '', keterangan: p.keterangan || '' });
+      db.auditLogs.unshift({ waktu: new Date().toISOString(), username: sessionUser.username, aksi: 'SAVE_BLOK', target: kode, detail: p.namaBlok });
+      saveDemoDb(db);
+      return { ok: true };
+    }
+    if (fnName === 'apiAdminSaveJenis') {
+      const [, p] = args;
+      const kode = p.kodeJenis.toUpperCase();
+      const idx = db.jenisList.findIndex(j => j.kodeJenis === kode);
+      if (idx >= 0) Object.assign(db.jenisList[idx], { namaLokal: p.namaLokal, namaLatin: p.namaLatin, keterangan: p.keterangan || '' });
+      else db.jenisList.push({ kodeJenis: kode, namaLokal: p.namaLokal, namaLatin: p.namaLatin, keterangan: p.keterangan || '' });
+      db.auditLogs.unshift({ waktu: new Date().toISOString(), username: sessionUser.username, aksi: 'SAVE_JENIS', target: kode, detail: p.namaLokal });
+      saveDemoDb(db);
+      return { ok: true };
+    }
+    if (fnName === 'apiAdminSaveShpGeoJson') {
+      const [, p] = args;
+      const updated = [];
+      (p.blocks || []).forEach(b => {
+        const kode = b.kodeBlok.toUpperCase();
+        db.boundaries[kode] = b.geoJson;
+        let existing = db.bloks.find(x => x.kodeBlok === kode);
+        if (existing) {
+          existing.geoJsonFileId = 'demo-' + kode;
+          existing.pusatLat = b.pusatLat;
+          existing.pusatLng = b.pusatLng;
+          existing.shpDiunggahOleh = sessionUser.username;
+          existing.shpDiunggahPada = today;
+        } else {
+          db.bloks.push({ kodeBlok: kode, namaBlok: 'Blok ' + kode, luasHa: 0, targetJumlahTitik: 0, geoJsonFileId: 'demo-' + kode, pusatLat: b.pusatLat, pusatLng: b.pusatLng, shpDiunggahOleh: sessionUser.username, shpDiunggahPada: today, keterangan: 'Dari unggah SHP' });
+        }
+        updated.push(kode);
+      });
+      db.auditLogs.unshift({ waktu: new Date().toISOString(), username: sessionUser.username, aksi: 'UPLOAD_SHP', target: updated.join(','), detail: 'Unggah SHP ' + updated.length + ' blok' });
+      saveDemoDb(db);
+      return { ok: true, updatedBlocks: updated };
+    }
+    if (fnName === 'apiAdminUpdatePlant') {
+      const [, p] = args;
+      const item = db.plants.find(x => x.idTanaman === p.idTanaman);
+      if (!item) throw new Error('Tanaman tidak ditemukan.');
+      if (p.kodeJenis) item.kodeJenis = p.kodeJenis;
+      if (p.statusTerakhir) item.statusTerakhir = p.statusTerakhir;
+      if (p.lat !== undefined && p.lat !== '') item.lat = Number(p.lat);
+      if (p.lng !== undefined && p.lng !== '') item.lng = Number(p.lng);
+      if (p.catatan !== undefined) item.catatan = p.catatan;
+      db.auditLogs.unshift({ waktu: new Date().toISOString(), username: sessionUser.username, aksi: 'UPDATE_TANAMAN', target: p.idTanaman, detail: 'Koreksi data tanaman' });
+      saveDemoDb(db);
+      return { ok: true };
+    }
+    if (fnName === 'apiAdminDeletePlant') {
+      const [, id, alasan] = args;
+      db.plants = db.plants.filter(x => x.idTanaman !== id);
+      db.auditLogs.unshift({ waktu: new Date().toISOString(), username: sessionUser.username, aksi: 'DELETE_TANAMAN', target: id, detail: alasan || 'Dihapus Admin' });
+      saveDemoDb(db);
+      return { ok: true };
+    }
+    if (fnName === 'apiAdminGetAuditLog') return { ok: true, logs: db.auditLogs };
+
+    throw new Error('Fungsi demo tidak dikenal: ' + fnName);
+  }
+
+  /* ==================== UNIFIED CALLER ==================== */
+  function callServer(fnName, ...args) {
+    if (!IS_GAS) {
+      return mockCall(fnName, args);
+    }
+    // text/plain menghindari preflight CORS pada Google Apps Script
+    const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 60000) : null;
+    return fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ fn: fnName, args: args }),
+      redirect: 'follow',
+      signal: ctrl ? ctrl.signal : undefined
+    })
+      .then((r) => {
+        if (!r.ok) throw new Error('Server HTTP ' + r.status);
+        return r.json();
+      })
+      .then((data) => {
+        if (timer) clearTimeout(timer);
+        if (data && data.__error) {
+          const err = new Error(data.error || 'Terjadi kesalahan pada server.');
+          err.code = data.code || '';
+          throw err;
+        }
+        return data ? data.__result : null;
+      })
+      .catch((err) => {
+        if (timer) clearTimeout(timer);
+        if (err && err.name === 'AbortError') throw new Error('Waktu tunggu server habis. Coba lagi.');
+        if (err instanceof TypeError) throw new Error('Tidak dapat terhubung ke server. Periksa koneksi internet / URL API.');
+        throw err;
+      });
+  }
+
+  const memStore = {};
+  function safeGet(k) {
+    try { return localStorage.getItem(k); } catch (e) { return memStore[k] || null; }
+  }
+  function safeSet(k, v) {
+    memStore[k] = String(v);
+    try { localStorage.setItem(k, String(v)); } catch (e) {}
+  }
+  function safeRemove(k) {
+    delete memStore[k];
+    try { localStorage.removeItem(k); } catch (e) {}
+  }
+
+  global.GVApi = {
+    IS_GAS,
+    getToken: () => safeGet(TOKEN_KEY) || '',
+    setSession: (token, user) => {
+      safeSet(TOKEN_KEY, token);
+      safeSet(USER_KEY, JSON.stringify(user));
+    },
+    clearSession: () => {
+      safeRemove(TOKEN_KEY);
+      safeRemove(USER_KEY);
+    },
+    getUser: () => {
+      try { const raw = safeGet(USER_KEY); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
+    },
+    call: callServer,
+    offline: {
+      enqueue: enqueueOffline,
+      list: getOfflineQueue,
+      remove: removeOfflineItem
+    },
+    resetDemo: () => {
+      safeRemove(DEMO_DB_KEY);
+      window.location.reload();
+    }
+  };
+})(window);
+</script>
+
+<script>
+/**
+ * Map, Geolocation, Point-in-Polygon, SHP Zip Converter, and Photo Compressor utilities.
+ */
+(function(global) {
+  const PROJ_DEFS = {
+    'EPSG:4326': '+proj=longlat +datum=WGS84 +no_defs',
+    'EPSG:32747': '+proj=utm +zone=47 +south +datum=WGS84 +units=m +no_defs',
+    'EPSG:32748': '+proj=utm +zone=48 +south +datum=WGS84 +units=m +no_defs',
+    'EPSG:32749': '+proj=utm +zone=49 +south +datum=WGS84 +units=m +no_defs',
+    'EPSG:32750': '+proj=utm +zone=50 +south +datum=WGS84 +units=m +no_defs',
+    'EPSG:32751': '+proj=utm +zone=51 +south +datum=WGS84 +units=m +no_defs',
+    'EPSG:32752': '+proj=utm +zone=52 +south +datum=WGS84 +units=m +no_defs',
+    'EPSG:32650': '+proj=utm +zone=50 +datum=WGS84 +units=m +no_defs'
+  };
+
+  function createLeafletMap(containerId, center, zoom) {
+    if (typeof L === 'undefined') return null;
+    const el = document.getElementById(containerId);
+    if (!el) return null;
+    if (el._gvMap) {
+      el._gvMap.remove();
+      el._gvMap = null;
+    }
+
+    const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 20,
+      attribution: '&copy; OpenStreetMap'
+    });
+    const sat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 19,
+      attribution: 'Esri World Imagery'
+    });
+
+    const map = L.map(containerId, {
+      center: center || [-1.239, 116.855],
+      zoom: zoom || 15,
+      layers: [osm]
+    });
+    L.control.layers({ 'OpenStreetMap': osm, 'Citra Satelit': sat }, null, { position: 'topright' }).addTo(map);
+    el._gvMap = map;
+    setTimeout(() => map.invalidateSize(), 180);
+    return map;
+  }
+
+  function renderBlockPolygons(map, boundaries, highlightKode) {
+    if (!map || !boundaries || !boundaries.length) return null;
+    const group = L.featureGroup();
+    const palette = ['#2FA36B', '#154D34', '#0D9488', '#2563EB', '#D97706', '#7C3AED'];
+
+    boundaries.forEach((b, idx) => {
+      if (!b.geoJson) return;
+      const isHighlight = highlightKode && b.kodeBlok === highlightKode;
+      const color = isHighlight ? '#154D34' : palette[idx % palette.length];
+      const layer = L.geoJSON(b.geoJson, {
+        style: {
+          color: color,
+          weight: isHighlight ? 3 : 2,
+          fillColor: color,
+          fillOpacity: isHighlight ? 0.24 : 0.12
+        }
+      });
+      layer.bindTooltip('Blok ' + b.kodeBlok + (b.namaBlok ? ' — ' + b.namaBlok : ''), { sticky: true });
+      layer.addTo(group);
+    });
+    group.addTo(map);
+    return group;
+  }
+
+  function pointInRing(x, y, ring) {
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const xi = ring[i][0], yi = ring[i][1];
+      const xj = ring[j][0], yj = ring[j][1];
+      const intersect = ((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / ((yj - yi) || 1e-12) + xi);
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+
+  function isPointInGeoJson(lng, lat, geo) {
+    if (!geo) return false;
+    if (geo.type === 'FeatureCollection') return (geo.features || []).some(f => isPointInGeoJson(lng, lat, f));
+    if (geo.type === 'Feature') return isPointInGeoJson(lng, lat, geo.geometry);
+    if (geo.type === 'Polygon') return pointInRing(lng, lat, geo.coordinates[0]);
+    if (geo.type === 'MultiPolygon') return (geo.coordinates || []).some(p => pointInRing(lng, lat, p[0]));
+    return false;
+  }
+
+  function findContainingBlock(lat, lng, boundaries) {
+    for (const b of (boundaries || [])) {
+      if (isPointInGeoJson(lng, lat, b.geoJson)) return b;
+    }
+    return null;
+  }
+
+  function getCurrentPosition() {
+    return new Promise((resolve, reject) => {
+      if (!navigator.geolocation) {
+        return reject(new Error('Browser tidak mendukung geolokasi GPS. Gunakan input koordinat manual.'));
+      }
+      navigator.geolocation.getCurrentPosition(
+        (pos) => resolve({
+          lat: Number(pos.coords.latitude.toFixed(6)),
+          lng: Number(pos.coords.longitude.toFixed(6)),
+          accuracy: Math.round(pos.coords.accuracy || 0)
+        }),
+        (err) => {
+          const msg = err.code === 1
+            ? 'Izin lokasi ditolak. Aktifkan izin GPS atau masukkan koordinat secara manual.'
+            : 'Gagal mendapatkan sinyal GPS. Coba lagi atau pilih titik di peta / isi manual.';
+          reject(new Error(msg));
+        },
+        { enableHighAccuracy: true, timeout: 12000, maximumAge: 5000 }
+      );
+    });
+  }
+
+  /* ==================== SHP ZIP PARSER & SIMPLIFIER (PRD 4.11) ==================== */
+  function simplifyRing(ring, tol) {
+    if (!ring || ring.length <= 6) return ring;
+    const out = [ring[0]];
+    let prev = ring[0];
+    for (let i = 1; i < ring.length - 1; i++) {
+      const dx = ring[i][0] - prev[0];
+      const dy = ring[i][1] - prev[1];
+      if (Math.hypot(dx, dy) >= tol) {
+        out.push(ring[i]);
+        prev = ring[i];
+      }
+    }
+    out.push(ring[ring.length - 1]);
+    return out;
+  }
+
+  function reprojectCoords(coords, converter, simplifyTol) {
+    if (!Array.isArray(coords)) return coords;
+    if (typeof coords[0] === 'number') {
+      const pt = converter ? converter(coords) : coords;
+      return [Number(pt[0].toFixed(6)), Number(pt[1].toFixed(6))];
+    }
+    const mapped = coords.map(c => reprojectCoords(c, converter, simplifyTol));
+    if (simplifyTol && mapped.length > 6 && Array.isArray(mapped[0]) && typeof mapped[0][0] === 'number') {
+      return simplifyRing(mapped, simplifyTol);
+    }
+    return mapped;
+  }
+
+  function computeCentroid(geo) {
+    let sumLat = 0, sumLng = 0, count = 0;
+    function walk(c) {
+      if (!Array.isArray(c)) return;
+      if (typeof c[0] === 'number') {
+        sumLng += c[0]; sumLat += c[1]; count++;
+      } else {
+        c.forEach(walk);
+      }
+    }
+    if (geo.type === 'FeatureCollection') (geo.features || []).forEach(f => f.geometry && walk(f.geometry.coordinates));
+    else if (geo.type === 'Feature' && geo.geometry) walk(geo.geometry.coordinates);
+    else if (geo.coordinates) walk(geo.coordinates);
+    return count > 0 ? { lat: Number((sumLat / count).toFixed(6)), lng: Number((sumLng / count).toFixed(6)) } : { lat: -1.239, lng: 116.855 };
+  }
+
+  async function parseShpZipFile(file, manualProjCode) {
+    if (!file) throw new Error('Pilih file .zip SHP terlebih dahulu.');
+    if (file.size > 10 * 1024 * 1024) throw new Error('Ukuran file melebihi batas 10 MB.');
+    if (typeof shp === 'undefined') throw new Error('Library shpjs belum termuat. Pastikan koneksi internet aktif.');
+
+    const arrayBuffer = await file.arrayBuffer();
+    let geo = await shp(arrayBuffer);
+    if (Array.isArray(geo)) {
+      geo = {
+        type: 'FeatureCollection',
+        features: geo.reduce((acc, g) => acc.concat(g.features || []), [])
+      };
+    }
+
+    // Check if coordinates look projected (> 180) and apply manual proj4 reprojection if needed
+    let converter = null;
+    const samplePt = extractFirstCoord(geo);
+    const looksProjected = samplePt && (Math.abs(samplePt[0]) > 180 || Math.abs(samplePt[1]) > 90);
+    if (looksProjected && manualProjCode && manualProjCode !== 'EPSG:4326' && typeof proj4 !== 'undefined') {
+      const def = PROJ_DEFS[manualProjCode];
+      if (def) {
+        converter = (pt) => proj4(def, PROJ_DEFS['EPSG:4326'], [pt[0], pt[1]]);
+      }
+    }
+
+    // Simplify ~1.5m (0.000015 deg)
+    const cleanFeatures = (geo.features || []).map(f => ({
+      type: 'Feature',
+      properties: f.properties || {},
+      geometry: f.geometry ? {
+        type: f.geometry.type,
+        coordinates: reprojectCoords(f.geometry.coordinates, converter, 0.000015)
+      } : null
+    })).filter(f => f.geometry);
+
+    const attrKeys = cleanFeatures.length > 0 ? Object.keys(cleanFeatures[0].properties || {}) : [];
+    return {
+      geoJson: { type: 'FeatureCollection', features: cleanFeatures },
+      attrKeys,
+      looksProjected,
+      featureCount: cleanFeatures.length
+    };
+  }
+
+  function extractFirstCoord(geo) {
+    let found = null;
+    function walk(c) {
+      if (found || !Array.isArray(c)) return;
+      if (typeof c[0] === 'number') found = c;
+      else c.forEach(walk);
+    }
+    if (geo && geo.features) geo.features.forEach(f => f.geometry && walk(f.geometry.coordinates));
+    return found;
+  }
+
+  /* ==================== CLIENT-SIDE PHOTO COMPRESSION (PRD 6) ==================== */
+  function compressPhotoToBase64(file, maxSide = 1024, quality = 0.7) {
+    return new Promise((resolve, reject) => {
+      if (!file) return resolve('');
+      if (!/^image\/(jpeg|jpg|png|webp)$/i.test(file.type)) {
+        return reject(new Error('Format file harus JPEG atau PNG.'));
+      }
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onload = () => {
+          let w = img.width, h = img.height;
+          if (w > h && w > maxSide) { h = Math.round((h * maxSide) / w); w = maxSide; }
+          else if (h >= w && h > maxSide) { w = Math.round((w * maxSide) / h); h = maxSide; }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, w, h);
+          const dataUrl = canvas.toDataURL('image/jpeg', quality);
+          resolve(dataUrl);
+        };
+        img.onerror = () => reject(new Error('Gagal membaca gambar.'));
+        img.src = e.target.result;
+      };
+      reader.onerror = () => reject(new Error('Gagal memuat file foto.'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  global.GVMapShp = {
+    PROJ_DEFS,
+    createLeafletMap,
+    renderBlockPolygons,
+    isPointInGeoJson,
+    findContainingBlock,
+    getCurrentPosition,
+    parseShpZipFile,
+    computeCentroid,
+    compressPhotoToBase64
+  };
+})(window);
+</script>
+
+<script>
+window.addEventListener('error', function(e) {
+  var app = document.getElementById('app');
+  if (app && app.innerText.indexOf('Memuat aplikasi') !== -1) {
+    app.innerHTML = '<div style="max-width:480px;margin:40px auto;background:#fff;padding:24px;border-radius:20px;border:1px solid #fecaca;color:#991b1b;font-family:sans-serif"><b>Terjadi kesalahan saat memuat aplikasi:</b><pre style="white-space:pre-wrap;font-size:12px;margin-top:8px">' + (e.message || e) + '</pre></div>';
+  }
+});
+(function() {
+  const state = {
+    view: 'home', // login | home | plant | add-plant | print-qr | monitoring | sulam | dashboard | map | admin
+    user: null,
+    token: (window.GVApi ? GVApi.getToken() : ''),
+    bloks: [],
+    jenisList: [],
+    boundaries: [],
+    webAppUrl: window.WEB_APP_URL || window.location.href.split('?')[0],
+    initialPlantId: window.INITIAL_PLANT_ID || new URLSearchParams(window.location.search).get('id') || '',
+    pendingRedirectPlantId: '',
+
+    // Loaded view data
+    dashboard: null,
+    plantDetail: null,
+    plantHistoryGenFilter: 'ALL',
+    plantsList: [],
+    qrSelectedIds: [],
+    qrCols: 3,
+    qrRows: 8,
+    dashboardTab: 'blok', // blok | tren | aksi
+    actionTab: 'sakit', // sakit | mati | belum
+    addPlantTab: 'satuan', // satuan | massal
+    adminTab: 'users', // users | blok | jenis | koreksi | audit
+    adminUsers: [],
+    adminAudit: [],
+
+    // Offline / Network
+    online: navigator.onLine,
+    offlineQueue: [],
+    syncing: false,
+    loading: false,
+
+    // Temp SHP preview state
+    shpPreview: null,
+    shpZipFile: null
+  };
+
+  /* ==================== HELPERS ==================== */
+  function esc(str) {
+    return String(str === null || str === undefined ? '' : str)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function greeting() {
+    const h = new Date().getHours();
+    if (h < 11) return 'Selamat pagi';
+    if (h < 15) return 'Selamat siang';
+    if (h < 18) return 'Selamat sore';
+    return 'Selamat malam';
+  }
+
+  function todayStr() {
+    return new Date().toISOString().slice(0, 10);
+  }
+
+  function statusBadge(status) {
+    if (status === 'Hidup') return '<span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800"><span class="w-2 h-2 rounded-full bg-emerald-600"></span>Hidup</span>';
+    if (status === 'Sakit') return '<span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800"><span class="w-2 h-2 rounded-full bg-amber-500"></span>Sakit</span>';
+    return '<span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-red-100 text-red-800"><span class="w-2 h-2 rounded-full bg-red-600"></span>Mati</span>';
+  }
+
+  function toast(msg, type = 'success') {
+    const root = document.getElementById('toast-root');
+    const colors = {
+      success: 'bg-[#154D34] text-white',
+      warning: 'bg-amber-600 text-white',
+      error: 'bg-red-600 text-white',
+      info: 'bg-slate-800 text-white'
+    };
+    const el = document.createElement('div');
+    el.className = 'gv-toast pointer-events-auto px-4 py-3 rounded-2xl shadow-xl text-sm font-medium flex items-center justify-between gap-3 ' + (colors[type] || colors.info);
+    el.innerHTML = '<span>' + esc(msg) + '</span><button class="opacity-70 hover:opacity-100 font-bold" onclick="this.parentElement.remove()">✕</button>';
+    root.appendChild(el);
+    setTimeout(() => { if (el.parentElement) el.remove(); }, 4500);
+  }
+
+  function openModal(html) {
+    document.getElementById('modal-root').innerHTML = `
+      <div class="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4" onclick="if(event.target===this) GVApp.closeModal()">
+        <div class="bg-white w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl p-6 max-h-[90vh] overflow-y-auto shadow-2xl">
+          ${html}
+        </div>
+      </div>`;
+  }
+
+  function closeModal() {
+    document.getElementById('modal-root').innerHTML = '';
+  }
+
+  function generateUuid() {
+    if (crypto && crypto.randomUUID) return crypto.randomUUID();
+    return 'MON-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
+  }
+
+  /* ==================== SVG CHARTS (REFERENCE UI STYLE) ==================== */
+  function renderHealthRing(score, size = 104, label = '/100') {
+    const r = (size - 14) / 2;
+    const c = 2 * Math.PI * r;
+    const pct = Math.max(0, Math.min(100, Number(score || 0)));
+    const dash = c - (pct / 100) * c;
+    return `
+      <div class="relative inline-flex items-center justify-center" style="width:${size}px;height:${size}px">
+        <svg width="${size}" height="${size}" class="-rotate-90">
+          <circle cx="${size/2}" cy="${size/2}" r="${r}" fill="none" stroke="#DCEEE3" stroke-width="9" />
+          <circle cx="${size/2}" cy="${size/2}" r="${r}" fill="none" stroke="#2FA36B" stroke-width="9"
+            stroke-linecap="round" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${dash.toFixed(1)}" />
+        </svg>
+        <div class="absolute inset-0 flex flex-col items-center justify-center leading-tight">
+          <span class="text-2xl font-extrabold text-[#11221A]">${Math.round(pct)}</span>
+          <span class="text-[11px] font-semibold text-[#647A6E]">${esc(label)}</span>
+        </div>
+      </div>`;
+  }
+
+  function renderSparklineSvg(points, unit = '%', height = 100) {
+    if (!points || !points.length) {
+      return '<div class="text-xs text-[#7B9488] py-8 text-center">Belum ada data tren</div>';
+    }
+    const vals = points.map(p => Number(p.value || 0));
+    const maxV = Math.max(...vals, 10);
+    const minV = Math.min(...vals, 0);
+    const span = (maxV - minV) || 1;
+    const w = 320, padX = 16, padY = 18;
+    const stepX = points.length > 1 ? (w - padX * 2) / (points.length - 1) : 0;
+
+    const coords = points.map((p, i) => {
+      const x = padX + i * stepX;
+      const y = height - padY - ((Number(p.value || 0) - minV) / span) * (height - padY * 2);
+      return { x, y, label: p.label, val: p.value };
+    });
+
+    let path = `M ${coords[0].x} ${coords[0].y}`;
+    for (let i = 1; i < coords.length; i++) {
+      const prev = coords[i - 1], curr = coords[i];
+      const cx = (prev.x + curr.x) / 2;
+      path += ` C ${cx} ${prev.y}, ${cx} ${curr.y}, ${curr.x} ${curr.y}`;
+    }
+    const areaPath = `${path} L ${coords[coords.length - 1].x} ${height} L ${coords[0].x} ${height} Z`;
+    const peak = coords.reduce((a, b) => (b.val >= a.val ? b : a), coords[0]);
+
+    return `
+      <svg viewBox="0 0 ${w} ${height + 18}" class="w-full h-auto overflow-visible">
+        <defs>
+          <linearGradient id="gvSparkGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#2FA36B" stop-opacity="0.22"/>
+            <stop offset="100%" stop-color="#2FA36B" stop-opacity="0.0"/>
+          </linearGradient>
+        </defs>
+        <path d="${areaPath}" fill="url(#gvSparkGrad)" />
+        <path d="${path}" fill="none" stroke="#2FA36B" stroke-width="2.6" stroke-linecap="round" />
+        ${coords.map(c => `
+          <circle cx="${c.x}" cy="${c.y}" r="${c === peak ? 5 : 3}" fill="${c === peak ? '#154D34' : '#2FA36B'}" stroke="#FFFFFF" stroke-width="2" />
+          <text x="${c.x}" y="${height + 12}" text-anchor="middle" font-size="9.5" fill="#7B9488" font-weight="600">${esc(c.label)}</text>
+        `).join('')}
+        <g transform="translate(${Math.min(Math.max(peak.x - 24, 4), w - 54)}, ${Math.max(peak.y - 28, 0)})">
+          <rect width="50" height="20" rx="10" fill="#154D34" />
+          <text x="25" y="13.5" text-anchor="middle" font-size="9.5" fill="#FFFFFF" font-weight="700">${peak.val}${unit}</text>
+        </g>
+      </svg>`;
+  }
+
+  function renderBlockBarChart(perBlok) {
+    if (!perBlok || !perBlok.length) return '<p class="text-sm text-[#7B9488] py-8 text-center">Belum ada data blok.</p>';
+    const peak = perBlok.reduce((a, b) => (b.survivalRate >= a.survivalRate ? b : a), perBlok[0]);
+    return `
+      <div class="pt-6 pb-2">
+        <div class="flex items-end justify-around gap-3 h-48 border-b border-emerald-900/10 pb-2 px-2">
+          ${perBlok.map(b => {
+            const hPct = Math.max(12, Math.min(100, b.survivalRate));
+            const isPeak = b.kodeBlok === peak.kodeBlok;
+            return `
+              <div class="flex-1 max-w-[64px] flex flex-col items-center h-full justify-end group cursor-pointer" onclick="GVApp.filterPlantsByBlok('${esc(b.kodeBlok)}')">
+                <div class="mb-2 px-2 py-0.5 rounded-full text-[11px] font-bold ${isPeak ? 'bg-[#154D34] text-white shadow-md' : 'bg-[#E5F4EB] text-[#154D34]'}">
+                  ${b.survivalRate}%
+                </div>
+                <div class="w-7 sm:w-9 bar-pill ${isPeak ? 'highlight' : ''}" style="height:${hPct}%"></div>
+              </div>`;
+          }).join('')}
+        </div>
+        <div class="flex justify-around gap-3 pt-2 px-2">
+          ${perBlok.map(b => `
+            <div class="flex-1 max-w-[64px] text-center">
+              <div class="text-xs font-bold text-[#11221A]">${esc(b.kodeBlok)}</div>
+              <div class="text-[10px] text-[#7B9488]">${b.totalTitik} ttk</div>
+            </div>
+          `).join('')}
+        </div>
+      </div>`;
+  }
+
+  /* ==================== OFFLINE SYNC ENGINE ==================== */
+  async function refreshOfflineQueue() {
+    try {
+      state.offlineQueue = await GVApi.offline.list();
+    } catch (e) {
+      state.offlineQueue = [];
+    }
+  }
+
+  async function syncOfflineQueue(silent = false) {
+    await refreshOfflineQueue();
+    if (!state.offlineQueue.length) {
+      if (!silent) toast('Semua data sudah tersinkronisasi.', 'info');
+      return;
+    }
+    if (!navigator.onLine) {
+      if (!silent) toast('Masih offline. Sinkronisasi akan berjalan otomatis saat sinyal kembali.', 'warning');
+      return;
+    }
+    if (!state.token) {
+      if (!silent) toast('Silakan login kembali untuk mengirim ' + state.offlineQueue.length + ' data tertunda.', 'warning');
+      return;
+    }
+    state.syncing = true;
+    render();
+    let sent = 0;
+    for (const item of state.offlineQueue) {
+      try {
+        const res = await GVApi.call(item.action, state.token, item.payload);
+        if (res && res.ok) {
+          await GVApi.offline.remove(item.queueId);
+          sent++;
+        }
+      } catch (err) {
+        if (/Sesi berakhir|UNAUTHORIZED/i.test(err.message)) {
+          toast('Sesi berakhir saat sinkronisasi. Login ulang; antrian tetap aman.', 'warning');
+          GVApi.clearSession();
+          state.token = '';
+          state.user = null;
+          state.view = 'login';
+          break;
+        }
+      }
+    }
+    state.syncing = false;
+    await refreshOfflineQueue();
+    if (sent > 0) {
+      toast(sent + ' data offline berhasil disinkronkan!', 'success');
+      if (state.user) loadDashboard(true);
+    }
+    render();
+  }
+
+  function showOfflineQueueModal() {
+    const items = state.offlineQueue;
+    openModal(`
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="text-lg font-extrabold text-[#11221A]">Antrian Offline (${items.length})</h3>
+        <button onclick="GVApp.closeModal()" class="w-8 h-8 rounded-full bg-[#E5F4EB] text-[#154D34] font-bold">✕</button>
+      </div>
+      <p class="text-xs text-[#4A6357] bg-[#F2F8F4] p-3 rounded-2xl mb-4">
+        Status jaringan: <strong class="${state.online ? 'text-emerald-700' : 'text-red-600'}">${state.online ? 'Online' : 'Offline'}</strong>.
+        Data tersimpan aman di IndexedDB browser dan dikirim otomatis saat online. Jangan bersihkan cache browser sebelum terkirim.
+      </p>
+      ${items.length === 0 ? '<p class="text-sm text-[#7B9488] text-center py-6">Tidak ada data menunggu kirim.</p>' : `
+        <div class="space-y-2 mb-4 max-h-60 overflow-y-auto">
+          ${items.map(it => `
+            <div class="p-3 rounded-2xl border border-emerald-900/10 flex items-center justify-between gap-2">
+              <div>
+                <div class="text-sm font-bold text-[#11221A]">${esc(it.label)}</div>
+                <div class="text-xs text-[#7B9488]">${esc(it.createdAt.slice(0, 19).replace('T', ' '))}</div>
+              </div>
+              <span class="text-xs font-semibold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800">Tertunda</span>
+            </div>`).join('')}
+        </div>`}
+      <div class="flex gap-2">
+        <button onclick="GVApp.syncOfflineQueue(false); GVApp.closeModal();" class="gv-btn-primary flex-1" ${!items.length || !state.online ? 'disabled' : ''}>
+          Sinkronkan Sekarang
+        </button>
+        <button onclick="GVApp.closeModal()" class="gv-btn-soft">Tutup</button>
+      </div>
+    `);
+  }
+
+  /* ==================== DATA LOADERS ==================== */
+  async function loadBootstrap() {
+    try {
+      const res = await GVApi.call('apiGetBootstrap', state.token);
+      if (res && res.ok) {
+        state.bloks = res.bloks || [];
+        state.jenisList = res.jenisList || [];
+        // webAppUrl tetap URL GitHub Pages (halaman saat ini) agar QR membuka frontend
+        if (res.user) {
+          state.user = res.user;
+        } else {
+          state.user = null;
+          state.token = '';
+          GVApi.clearSession();
+        }
+      }
+    } catch (e) {
+      toast('Gagal memuat konfigurasi: ' + e.message, 'error');
+    }
+  }
+
+  async function loadDashboard(force = false) {
+    if (!state.token) return;
+    try {
+      const res = await GVApi.call('apiGetDashboard', state.token, force);
+      if (res && res.ok) state.dashboard = res;
+    } catch (e) {}
+  }
+
+  async function loadBoundaries() {
+    if (!state.token) return;
+    try {
+      const res = await GVApi.call('apiGetBlockBoundaries', state.token);
+      if (res && res.ok) state.boundaries = res.boundaries || [];
+    } catch (e) {}
+  }
+
+  async function loadPlantsList(filters = {}) {
+    if (!state.token) return;
+    try {
+      const res = await GVApi.call('apiListPlants', state.token, filters);
+      if (res && res.ok) state.plantsList = res.items || [];
+    } catch (e) {}
+  }
+
+  async function openPlant(plantId) {
+    const id = String(plantId || '').trim().toUpperCase();
+    if (!id) return;
+    state.loading = true;
+    state.view = 'plant';
+    state.plantHistoryGenFilter = 'ALL';
+    render();
+    try {
+      const res = await GVApi.call('apiGetPlant', id, state.token);
+      state.plantDetail = res;
+    } catch (e) {
+      state.plantDetail = { ok: false, error: e.message };
+    }
+    state.loading = false;
+    render();
+    // Init mini map if authenticated and has coordinates
+    if (state.plantDetail && state.plantDetail.ok && !state.plantDetail.isPublic && state.plantDetail.plant.lat) {
+      setTimeout(() => initPlantMiniMap(state.plantDetail.plant), 120);
+    }
+  }
+
+  /* ==================== NAVIGATION ==================== */
+  async function navigate(view, opts = {}) {
+    if (!state.user && view !== 'login' && view !== 'plant') {
+      state.view = 'login';
+      render();
+      return;
+    }
+    if (view === 'admin' && (!state.user || state.user.role !== 'Admin')) {
+      toast('Halaman ini khusus Admin.', 'warning');
+      return;
+    }
+    state.view = view;
+    render();
+
+    if (view === 'home') {
+      await Promise.all([loadDashboard(), loadPlantsList({ limit: 8 })]);
+      render();
+    } else if (view === 'dashboard') {
+      await loadDashboard(opts.forceRefresh);
+      render();
+    } else if (view === 'add-plant') {
+      await loadBoundaries();
+      render();
+      if (state.addPlantTab === 'satuan') setTimeout(initAddPlantMap, 120);
+    } else if (view === 'print-qr') {
+      await loadPlantsList({ kodeBlok: opts.kodeBlok || '', rangeStart: opts.rangeStart || '', rangeEnd: opts.rangeEnd || '' });
+      if (opts.selectIds) state.qrSelectedIds = opts.selectIds.slice();
+      render();
+      setTimeout(renderQrGridCodes, 120);
+    } else if (view === 'map') {
+      await loadBoundaries();
+      render();
+      setTimeout(initFullLocationMap, 120);
+    } else if (view === 'admin') {
+      await loadAdminTabData();
+      render();
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  async function loadAdminTabData() {
+    if (state.adminTab === 'users') {
+      const res = await GVApi.call('apiAdminListUsers', state.token);
+      if (res && res.ok) state.adminUsers = res.users || [];
+    } else if (state.adminTab === 'koreksi') {
+      await loadPlantsList({ limit: 50 });
+    } else if (state.adminTab === 'audit') {
+      const res = await GVApi.call('apiAdminGetAuditLog', state.token, 100);
+      if (res && res.ok) state.adminAudit = res.logs || [];
+    } else if (state.adminTab === 'blok') {
+      await loadBootstrap();
+    }
+  }
+
+  /* ==================== SHELL LAYOUT (DESKTOP SIDEBAR + MOBILE BOTTOM NAV) ==================== */
+  function renderAppShell(contentHtml) {
+    const isAuth = !!state.user;
+    const isAdmin = isAuth && state.user.role === 'Admin';
+    const qCount = state.offlineQueue.length;
+
+    if (!isAuth && state.view === 'login') {
+      return renderLoginView();
+    }
+
+    const navItems = isAuth ? [
+      { id: 'home', label: 'Beranda', icon: '🌿' },
+      { id: 'add-plant', label: 'Tambah Tanaman', icon: '➕' },
+      { id: 'print-qr', label: 'Cetak QR', icon: '🏷️' },
+      { id: 'map', label: 'Peta Lokasi', icon: '🗺️' },
+      { id: 'dashboard', label: 'Dashboard', icon: '📊' },
+      ...(isAdmin ? [{ id: 'admin', label: 'Panel Admin', icon: '⚙️' }] : [])
+    ] : [];
+
+    return `
+      <div class="min-h-screen flex flex-col lg:flex-row">
+        <!-- DESKTOP SIDEBAR -->
+        ${isAuth ? `
+        <aside class="no-print hidden lg:flex lg:flex-col lg:w-68 xl:w-72 shrink-0 bg-white border-r border-emerald-900/8 p-5 sticky top-0 h-screen justify-between">
+          <div>
+            <div class="flex items-center gap-3 px-2 mb-7 cursor-pointer" onclick="GVApp.navigate('home')">
+              <div class="w-11 h-11 rounded-2xl bg-[#E5F4EB] flex items-center justify-center text-2xl shadow-xs">🌱</div>
+              <div>
+                <div class="font-extrabold text-[#11221A] text-base leading-tight">Grow Vegetation</div>
+                <div class="text-[11px] font-semibold text-[#647A6E]">Monitoring Revegetasi</div>
+              </div>
+            </div>
+
+            <nav class="space-y-1.5">
+              ${navItems.map(item => `
+                <button class="nav-item ${state.view === item.id ? 'active' : ''}" onclick="GVApp.navigate('${item.id}')">
+                  <span class="text-lg leading-none">${item.icon}</span>
+                  <span>${item.label}</span>
+                </button>
+              `).join('')}
+            </nav>
+          </div>
+
+          <div class="space-y-3">
+            <!-- Network & Offline Queue Card -->
+            <button onclick="GVApp.showOfflineQueueModal()" class="w-full text-left p-3.5 rounded-2xl bg-[#F2F8F4] hover:bg-[#E5F4EB] transition flex items-center justify-between">
+              <div class="flex items-center gap-2.5">
+                <span class="w-2.5 h-2.5 rounded-full ${state.online ? 'bg-emerald-500' : 'bg-red-500 animate-pulse'}"></span>
+                <div>
+                  <div class="text-xs font-bold text-[#11221A]">${state.online ? 'Terhubung' : 'Mode Offline'}</div>
+                  <div class="text-[11px] text-[#647A6E]">${qCount} antrian kirim</div>
+                </div>
+              </div>
+              ${qCount > 0 ? '<span class="px-2 py-0.5 rounded-full text-xs font-bold bg-amber-500 text-white">' + qCount + '</span>' : '<span class="text-xs text-[#2FA36B] font-bold">✓</span>'}
+            </button>
+
+            <!-- User Profile Footer -->
+            <div class="p-3.5 rounded-2xl border border-emerald-900/8 flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="text-sm font-bold text-[#11221A] truncate">${esc(state.user.namaLengkap)}</div>
+                <div class="text-[11px] font-semibold text-[#2FA36B]">${esc(state.user.role)}</div>
+              </div>
+              <button onclick="GVApp.logout()" title="Logout" class="px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold">Keluar</button>
+            </div>
+            ${!GVApi.IS_GAS ? `<div class="text-[10px] text-center text-[#7B9488]">Mode Preview Lokal • <button class="underline font-semibold" onclick="GVApi.resetDemo()">Reset Demo</button></div>` : ''}
+          </div>
+        </aside>` : ''}
+
+        <!-- MAIN CONTENT AREA -->
+        <div class="flex-1 flex flex-col min-w-0 pb-24 lg:pb-8">
+          <!-- TOP HEADER BAR -->
+          <header class="no-print sticky top-0 z-30 bg-[#F2F8F4]/90 backdrop-blur-md border-b border-emerald-900/5 px-4 sm:px-6 lg:px-8 py-3.5">
+            <div class="max-w-7xl mx-auto flex items-center justify-between gap-3">
+              <div class="flex items-center gap-3 min-w-0">
+                <div class="lg:hidden w-10 h-10 rounded-full bg-[#E5F4EB] flex items-center justify-center text-xl shrink-0 cursor-pointer" onclick="GVApp.navigate('${isAuth ? 'home' : 'login'}')">🌱</div>
+                <div class="min-w-0">
+                  <div class="text-xs font-semibold text-[#647A6E]">${isAuth ? greeting() : 'Scan QR Tanaman'}</div>
+                  <div class="text-base sm:text-lg font-extrabold text-[#11221A] truncate">
+                    ${isAuth ? esc(state.user.namaLengkap) : 'Grow Vegetation'}
+                  </div>
+                </div>
+              </div>
+
+              <div class="flex items-center gap-2 sm:gap-3">
+                ${isAuth ? `
+                <!-- Quick Search Plant ID (Desktop & Tablet) -->
+                <form onsubmit="GVApp.handleQuickSearch(event)" class="hidden md:flex items-center bg-white rounded-full border border-emerald-900/10 pl-4 pr-1.5 py-1 shadow-xs">
+                  <input id="quick-search-id" type="text" placeholder="Cari ID (GV-A01-0001)..." class="text-sm bg-transparent outline-none w-44 lg:w-56 text-[#11221A] placeholder:text-[#7B9488]" />
+                  <button type="submit" class="px-3 py-1.5 rounded-full bg-[#154D34] text-white text-xs font-bold hover:bg-[#0F3A26]">Buka</button>
+                </form>
+
+                <button onclick="GVApp.showOfflineQueueModal()" class="relative w-10 h-10 rounded-full bg-white border border-emerald-900/8 flex items-center justify-center shadow-xs" title="Status Koneksi & Antrian Offline">
+                  <span class="text-base">${state.online ? '🔔' : '📡'}</span>
+                  ${qCount > 0 ? `<span class="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-amber-500 text-white text-[10px] font-bold flex items-center justify-center">${qCount}</span>` : ''}
+                  ${!state.online ? `<span class="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-red-500 border-2 border-white"></span>` : ''}
+                </button>` : `
+                <button onclick="GVApp.navigate('login')" class="gv-btn-primary !min-h-[40px] !px-4 !text-xs !rounded-full">Login Petugas</button>`}
+              </div>
+            </div>
+          </header>
+
+          <!-- VIEW CONTENT -->
+          <main class="flex-1 px-4 sm:px-6 lg:px-8 pt-4 sm:pt-6 max-w-7xl w-full mx-auto">
+            ${contentHtml}
+          </main>
+        </div>
+
+        <!-- MOBILE BOTTOM NAV (matches UI reference) -->
+        ${isAuth ? `
+        <nav class="no-print lg:hidden mobile-bottom-nav flex items-center justify-around px-2">
+          <button class="mobile-nav-btn ${state.view === 'home' ? 'active' : ''}" onclick="GVApp.navigate('home')">
+            <span class="text-xl leading-none">🌿</span><span>Beranda</span>
+          </button>
+          <button class="mobile-nav-btn ${state.view === 'add-plant' ? 'active' : ''}" onclick="GVApp.navigate('add-plant')">
+            <span class="text-xl leading-none">➕</span><span>Tanam</span>
+          </button>
+          <button class="mobile-nav-btn ${state.view === 'map' ? 'active' : ''}" onclick="GVApp.navigate('map')">
+            <span class="text-xl leading-none">🗺️</span><span>Peta</span>
+          </button>
+          <button class="mobile-nav-btn ${state.view === 'dashboard' ? 'active' : ''}" onclick="GVApp.navigate('dashboard')">
+            <span class="text-xl leading-none">📊</span><span>Insights</span>
+          </button>
+          <button class="mobile-nav-btn ${state.view === 'admin' || state.view === 'print-qr' ? 'active' : ''}" onclick="GVApp.navigate('${isAdmin ? 'admin' : 'print-qr'}')">
+            <span class="text-xl leading-none">${isAdmin ? '⚙️' : '🏷️'}</span><span>${isAdmin ? 'Admin' : 'QR'}</span>
+          </button>
+        </nav>` : ''}
+      </div>`;
+  }
+
+  /* ==================== 1. LOGIN VIEW ==================== */
+  function renderLoginView() {
+    return `
+      <div class="min-h-screen flex items-center justify-center p-4 sm:p-8">
+        <div class="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+          <!-- Left Botanical Showcase (Desktop & Mobile header) -->
+          <div class="gv-hero-card p-8 sm:p-10 flex flex-col items-center justify-center text-center relative overflow-hidden">
+            <div class="botanical-orb mb-6"></div>
+            <div class="text-xs font-bold uppercase tracking-widest text-[#2FA36B] mb-2">Grow Vegetation</div>
+            <h1 class="text-2xl sm:text-3xl font-extrabold text-[#11221A] leading-tight mb-3">
+              Pantau setiap titik revegetasi agar tumbuh optimal.
+            </h1>
+            <p class="text-sm text-[#4A6357] max-w-sm">
+              Traceability berbasis QR code, pemetaan batas blok SHP, monitoring bulanan, dan dashboard survival rate real-time — siap untuk lapangan dan kantor.
+            </p>
+            ${state.pendingRedirectPlantId ? `
+              <div class="mt-5 px-4 py-2 rounded-full bg-white/80 text-xs font-bold text-[#154D34] border border-emerald-900/10">
+                Setelah login akan kembali ke titik: ${esc(state.pendingRedirectPlantId)}
+              </div>` : ''}
+          </div>
+
+          <!-- Right Login Form Card -->
+          <div class="gv-card p-7 sm:p-10 flex flex-col justify-center">
+            <h2 class="text-2xl font-extrabold text-[#11221A] mb-1">Masuk Akun</h2>
+            <p class="text-sm text-[#647A6E] mb-6">Gunakan username dan password yang diberikan koordinator tim environment.</p>
+
+            <form onsubmit="GVApp.handleLogin(event)" class="space-y-4">
+              <div>
+                <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Username</label>
+                <input id="login-username" type="text" required autocomplete="username" placeholder="Contoh: petugas" class="gv-input" />
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Password</label>
+                <input id="login-password" type="password" required autocomplete="current-password" placeholder="Masukkan password" class="gv-input" />
+              </div>
+              <button id="login-submit-btn" type="submit" class="gv-btn-primary w-full mt-2">
+                Masuk ke Aplikasi
+              </button>
+            </form>
+
+            ${!GVApi.IS_GAS ? `
+            <div class="mt-6 pt-5 border-t border-emerald-900/8">
+              <div class="text-xs font-bold text-[#647A6E] mb-2.5">Akses Cepat Mode Preview Lokal:</div>
+              <div class="grid grid-cols-2 gap-2">
+                <button type="button" onclick="GVApp.quickFillLogin('admin','admin123')" class="gv-btn-soft !min-h-[40px] !text-xs">🔑 Admin (admin)</button>
+                <button type="button" onclick="GVApp.quickFillLogin('petugas','petugas123')" class="gv-btn-soft !min-h-[40px] !text-xs">🌿 Petugas (petugas)</button>
+              </div>
+              <button type="button" onclick="GVApp.openPlant('GV-A01-0001')" class="w-full mt-2.5 text-xs font-semibold text-[#2FA36B] hover:underline">
+                Atau coba lihat halaman publik hasil scan QR (GV-A01-0001) →
+              </button>
+            </div>` : ''}
+          </div>
+        </div>
+      </div>`;
+  }
+
+  /* ==================== 2. BERANDA (HOME) ==================== */
+  function renderHomeView() {
+    const ov = (state.dashboard && state.dashboard.overall) || { totalTitik: 0, hidup: 0, sakit: 0, mati: 0, belumDimonitorBulanIni: 0, survivalRate: 0, totalPenyulaman: 0 };
+    const trends = (state.dashboard && state.dashboard.trends) || [];
+    const sparkPoints = trends.slice(-6).map(t => ({ label: t.periode.slice(5), value: t.survivalRate }));
+
+    return `
+      <!-- Mobile Quick Search -->
+      <form onsubmit="GVApp.handleQuickSearch(event, 'mobile-search-id')" class="md:hidden mb-4 flex items-center bg-white rounded-2xl border border-emerald-900/10 pl-4 pr-1.5 py-1.5 shadow-xs">
+        <input id="mobile-search-id" type="text" placeholder="Cari ID Tanaman (mis. GV-A01-0001)" class="text-sm bg-transparent outline-none flex-1 text-[#11221A]" />
+        <button type="submit" class="px-4 py-2 rounded-xl bg-[#154D34] text-white text-xs font-bold">Buka</button>
+      </form>
+
+      <!-- BENTO TOP GRID (Desktop 12 cols, Mobile stacked) -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 mb-6">
+        <!-- Hero Plant Health / Survival Card (Ref UI Screen 1) -->
+        <div class="lg:col-span-7 gv-hero-card p-6 sm:p-7 flex flex-col justify-between relative overflow-hidden">
+          <div class="flex items-start justify-between gap-4 mb-5">
+            <div>
+              <div class="text-xs font-bold uppercase tracking-wider text-[#2FA36B] mb-1">Ringkasan Revegetasi</div>
+              <h2 class="text-2xl sm:text-3xl font-extrabold text-[#11221A]">Kesehatan Lahan</h2>
+              <p class="text-sm text-[#4A6357] mt-0.5">${state.bloks.length} blok aktif • ${ov.totalTitik} total titik tanam</p>
+            </div>
+            <button onclick="GVApp.navigate('dashboard', {forceRefresh:true})" class="w-10 h-10 rounded-full bg-white/80 hover:bg-white flex items-center justify-center text-[#154D34] shadow-xs" title="Lihat Dashboard">↗</button>
+          </div>
+
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+            <div class="flex items-center gap-5">
+              ${renderHealthRing(ov.survivalRate, 112, '% Hidup')}
+              <div class="space-y-2">
+                <div class="flex items-center gap-2 text-sm font-bold text-[#11221A]">
+                  <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> ${ov.hidup} Titik Hidup
+                </div>
+                <div class="flex items-center gap-2 text-sm font-semibold text-[#4A6357]">
+                  <span class="w-2.5 h-2.5 rounded-full bg-amber-500"></span> ${ov.sakit} Perlu Treatment
+                </div>
+                <div class="flex items-center gap-2 text-sm font-semibold text-[#4A6357]">
+                  <span class="w-2.5 h-2.5 rounded-full bg-red-500"></span> ${ov.mati} Perlu Sulam
+                </div>
+              </div>
+            </div>
+
+            <button onclick="GVApp.navigate('dashboard')" class="self-start sm:self-end bg-white/90 hover:bg-white px-4 py-3 rounded-2xl shadow-sm border border-emerald-900/8 flex items-center gap-3 transition">
+              <span class="w-9 h-9 rounded-full bg-[#E5F4EB] flex items-center justify-center text-lg">💧</span>
+              <div class="text-left">
+                <div class="text-[11px] font-semibold text-[#647A6E]">Belum dimonitor bulan ini</div>
+                <div class="text-sm font-extrabold text-[#11221A]">${ov.belumDimonitorBulanIni} titik →</div>
+              </div>
+            </button>
+          </div>
+        </div>
+
+        <!-- Growth / Survival Trend Card (Ref UI Screen 1 bottom) -->
+        <div class="lg:col-span-5 gv-card p-6 flex flex-col justify-between">
+          <div class="flex items-center justify-between mb-3">
+            <div>
+              <h3 class="text-base font-extrabold text-[#11221A]">Tren Survival Rate</h3>
+              <p class="text-xs text-[#647A6E]">Snapshot bulanan seluruh blok</p>
+            </div>
+            <button onclick="GVApp.navigate('dashboard')" class="w-8 h-8 rounded-full bg-[#F2F8F4] text-[#154D34] font-bold">›</button>
+          </div>
+          ${renderSparklineSvg(sparkPoints, '%', 105)}
+        </div>
+      </div>
+
+      <!-- QUICK ACTIONS -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 mb-6">
+        <button onclick="GVApp.navigate('add-plant')" class="gv-card p-4 sm:p-5 text-left hover:border-[#2FA36B] transition group">
+          <div class="w-11 h-11 rounded-2xl bg-[#E5F4EB] text-2xl flex items-center justify-center mb-3 group-hover:scale-105 transition">🌱</div>
+          <div class="font-extrabold text-sm text-[#11221A]">Tambah Tanaman</div>
+          <div class="text-xs text-[#647A6E] mt-0.5">Satuan atau massal</div>
+        </button>
+        <button onclick="GVApp.navigate('print-qr')" class="gv-card p-4 sm:p-5 text-left hover:border-[#2FA36B] transition group">
+          <div class="w-11 h-11 rounded-2xl bg-[#E5F4EB] text-2xl flex items-center justify-center mb-3 group-hover:scale-105 transition">🏷️</div>
+          <div class="font-extrabold text-sm text-[#11221A]">Cetak Label QR</div>
+          <div class="text-xs text-[#647A6E] mt-0.5">Grid A4 siap laminasi</div>
+        </button>
+        <button onclick="GVApp.navigate('map')" class="gv-card p-4 sm:p-5 text-left hover:border-[#2FA36B] transition group">
+          <div class="w-11 h-11 rounded-2xl bg-[#E5F4EB] text-2xl flex items-center justify-center mb-3 group-hover:scale-105 transition">🗺️</div>
+          <div class="font-extrabold text-sm text-[#11221A]">Peta & Batas Blok</div>
+          <div class="text-xs text-[#647A6E] mt-0.5">GPS & poligon SHP</div>
+        </button>
+        <button onclick="GVApp.navigate('dashboard')" class="gv-card p-4 sm:p-5 text-left hover:border-[#2FA36B] transition group">
+          <div class="w-11 h-11 rounded-2xl bg-[#E5F4EB] text-2xl flex items-center justify-center mb-3 group-hover:scale-105 transition">📊</div>
+          <div class="font-extrabold text-sm text-[#11221A]">Care Insights</div>
+          <div class="text-xs text-[#647A6E] mt-0.5">Survival rate per blok</div>
+        </button>
+      </div>
+
+      <!-- RECENT PLANTS LIST -->
+      <div class="gv-card p-5 sm:p-6">
+        <div class="flex items-center justify-between mb-4">
+          <div>
+            <h3 class="text-base font-extrabold text-[#11221A]">Daftar Titik Tanam Terbaru</h3>
+            <p class="text-xs text-[#647A6E]">Klik titik untuk membuka halaman detail, monitoring, atau penyulaman</p>
+          </div>
+          <button onclick="GVApp.navigate('print-qr')" class="text-xs font-bold text-[#2FA36B] hover:underline">Lihat Semua →</button>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+          ${(state.plantsList || []).slice(0, 8).map(p => `
+            <div onclick="GVApp.openPlant('${esc(p.idTanaman)}')" class="p-4 rounded-2xl bg-[#F8FCF9] hover:bg-[#EBF6EF] border border-emerald-900/6 cursor-pointer transition">
+              <div class="flex items-center justify-between gap-2 mb-2">
+                <span class="font-extrabold text-sm text-[#154D34]">${esc(p.idTanaman)}</span>
+                ${statusBadge(p.statusTerakhir)}
+              </div>
+              <div class="text-sm font-bold text-[#11221A]">${esc(p.namaJenis)}</div>
+              <div class="text-xs text-[#647A6E] mt-1 flex items-center justify-between">
+                <span>Blok ${esc(p.kodeBlok)} • Gen ${p.generasiAktif}</span>
+                <span>${p.tinggiTerakhirCm || 0} cm</span>
+              </div>
+              ${p.statusData === 'Belum Lengkap' ? '<div class="mt-2 text-[11px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-lg inline-block">⚠️ GPS/Foto belum lengkap</div>' : ''}
+            </div>
+          `).join('')}
+        </div>
+      </div>`;
+  }
+
+  /* ==================== 3. HALAMAN TANAMAN (PUBLIC & AUTH) ==================== */
+  function renderPlantView() {
+    if (state.loading) {
+      return '<div class="gv-card p-12 text-center text-sm font-semibold text-[#647A6E]">Memuat data tanaman...</div>';
+    }
+    const res = state.plantDetail;
+    if (!res || !res.ok) {
+      return `
+        <div class="gv-card p-8 max-w-lg mx-auto text-center">
+          <div class="text-4xl mb-3">🔍</div>
+          <h2 class="text-xl font-extrabold text-[#11221A] mb-2">Tanaman Tidak Ditemukan</h2>
+          <p class="text-sm text-[#647A6E] mb-6">${esc((res && res.error) || 'Periksa kembali ID tanaman pada label QR.')}</p>
+          <button onclick="GVApp.navigate('${state.user ? 'home' : 'login'}')" class="gv-btn-primary">Kembali</button>
+        </div>`;
+    }
+
+    const p = res.plant;
+    const isPub = res.isPublic;
+    const history = (res.history || []).filter(h => state.plantHistoryGenFilter === 'ALL' || String(h.generasi) === String(state.plantHistoryGenFilter));
+    const gens = Array.from(new Set((res.history || []).map(h => h.generasi))).sort((a, b) => b - a);
+    const growthPts = (res.history || []).slice().reverse().map(h => ({ label: h.periodeBulan.slice(5), value: h.tinggiCm }));
+
+    return `
+      <div class="mb-4 flex items-center justify-between gap-2">
+        <button onclick="GVApp.navigate('${state.user ? 'home' : 'login'}')" class="gv-btn-soft !min-h-[40px] !px-4 !text-xs">← Kembali</button>
+        ${!isPub ? `<button onclick="GVApp.navigate('print-qr', {selectIds:['${esc(p.idTanaman)}']})" class="gv-btn-soft !min-h-[40px] !px-4 !text-xs">🏷️ Cetak QR</button>` : ''}
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <!-- LEFT COLUMN: Hero Plant Info -->
+        <div class="lg:col-span-5 space-y-5">
+          <div class="gv-hero-card p-6">
+            <div class="flex items-start justify-between gap-3 mb-4">
+              <div>
+                <div class="text-xs font-bold uppercase tracking-wider text-[#2FA36B]">${esc(p.idTanaman)}</div>
+                <h2 class="text-2xl font-extrabold text-[#11221A] mt-0.5">${esc(p.namaJenis)}</h2>
+                <div class="text-xs italic text-[#4A6357]">${esc(p.namaLatin || '')}</div>
+              </div>
+              ${statusBadge(p.statusTerakhir)}
+            </div>
+
+            <!-- Photo / Botanical Placeholder -->
+            <div class="w-full h-56 rounded-2xl bg-white/75 border border-emerald-900/8 overflow-hidden flex items-center justify-center mb-4">
+              ${p.fotoTerakhirURL
+                ? `<img src="${esc(p.fotoTerakhirURL)}" alt="${esc(p.idTanaman)}" class="w-full h-full object-cover" />`
+                : `<div class="text-center p-4"><div class="text-5xl mb-2">🌿</div><div class="text-xs font-semibold text-[#647A6E]">Belum ada foto terbaru</div></div>`}
+            </div>
+
+            <div class="grid grid-cols-2 gap-3 text-xs">
+              <div class="bg-white/80 p-3 rounded-2xl">
+                <div class="text-[#647A6E] font-semibold">Blok</div>
+                <div class="font-extrabold text-[#11221A] text-sm mt-0.5">${esc(p.kodeBlok)} — ${esc(p.namaBlok)}</div>
+              </div>
+              <div class="bg-white/80 p-3 rounded-2xl">
+                <div class="text-[#647A6E] font-semibold">Tgl Tanam (Gen ${p.generasiAktif})</div>
+                <div class="font-extrabold text-[#11221A] text-sm mt-0.5">${esc(p.tglTanamGenerasiAktif || '-')}</div>
+              </div>
+              <div class="bg-white/80 p-3 rounded-2xl">
+                <div class="text-[#647A6E] font-semibold">Tinggi Terakhir</div>
+                <div class="font-extrabold text-[#11221A] text-sm mt-0.5">${p.tinggiTerakhirCm || 0} cm</div>
+              </div>
+              <div class="bg-white/80 p-3 rounded-2xl">
+                <div class="text-[#647A6E] font-semibold">Monitoring Terakhir</div>
+                <div class="font-extrabold text-[#11221A] text-sm mt-0.5">${esc(p.tglMonitorTerakhir || 'Belum ada')}</div>
+              </div>
+            </div>
+
+            ${isPub ? `
+              <div class="mt-5 pt-4 border-t border-emerald-900/10">
+                <button onclick="GVApp.loginFromPlant('${esc(p.idTanaman)}')" class="gv-btn-primary w-full">
+                  🔐 Login untuk Input Monitoring
+                </button>
+              </div>` : `
+              <div class="mt-5 grid grid-cols-2 gap-2.5">
+                <button onclick="GVApp.openMonitoringForm()" class="gv-btn-primary w-full">📝 Monitoring</button>
+                ${(p.statusTerakhir === 'Mati' || p.statusTerakhir === 'Sakit')
+                  ? `<button onclick="GVApp.openSulamForm()" class="gv-btn-soft w-full !bg-amber-100 !text-amber-900">🌱 Sulam</button>`
+                  : `<button onclick="GVApp.openSulamForm()" class="gv-btn-soft w-full" title="Penyulaman tersedia jika tanaman mati/sakit berat">🌱 Sulam</button>`}
+              </div>
+              ${p.statusData === 'Belum Lengkap' ? `
+                <button onclick="GVApp.showCompletePlantModal()" class="mt-2.5 w-full gv-btn-soft !bg-amber-50 !text-amber-900 !border-amber-300">
+                  📍 Lengkapi GPS & Foto Awal
+                </button>` : ''}`}
+          </div>
+
+          ${!isPub ? `
+          <!-- Authenticated Technical Info & Mini Map -->
+          <div class="gv-card p-5 space-y-3">
+            <h3 class="text-sm font-extrabold text-[#11221A]">Detail Teknis Titik Tanam</h3>
+            <div class="grid grid-cols-2 gap-2 text-xs">
+              <div><span class="text-[#647A6E]">Sumber Bibit:</span> <strong class="text-[#11221A]">${esc(p.sumberBibit || '-')}</strong></div>
+              <div><span class="text-[#647A6E]">Penyulaman:</span> <strong class="text-[#11221A]">${p.jumlahPenyulaman || 0}x (Gen ${p.generasiAktif})</strong></div>
+              <div><span class="text-[#647A6E]">Koordinat:</span> <strong class="text-[#11221A]">${p.lat ? p.lat + ', ' + p.lng : 'Belum diisi'}</strong></div>
+              <div><span class="text-[#647A6E]">Status Data:</span> <strong class="text-[#11221A]">${esc(p.statusData || 'Lengkap')}</strong></div>
+            </div>
+            ${p.catatan ? `<div class="text-xs bg-[#F2F8F4] p-3 rounded-xl text-[#4A6357]"><strong>Catatan:</strong> ${esc(p.catatan)}</div>` : ''}
+            ${p.lat ? `<div id="plant-mini-map" class="w-full h-44 rounded-2xl"></div>` : ''}
+          </div>` : ''}
+        </div>
+
+        <!-- RIGHT COLUMN: Growth Trend & Monitoring History (Authenticated) -->
+        ${!isPub ? `
+        <div class="lg:col-span-7 space-y-5">
+          <div class="gv-card p-6">
+            <div class="flex items-center justify-between mb-2">
+              <div>
+                <h3 class="text-base font-extrabold text-[#11221A]">Tren Pertumbuhan Tinggi (cm)</h3>
+                <p class="text-xs text-[#647A6E]">Berdasarkan catatan monitoring bulanan</p>
+              </div>
+              <span class="px-3 py-1 rounded-full bg-[#E5F4EB] text-[#154D34] text-xs font-bold">${(res.history || []).length} log</span>
+            </div>
+            ${renderSparklineSvg(growthPts, 'cm', 110)}
+          </div>
+
+          <div class="gv-card p-6">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+              <h3 class="text-base font-extrabold text-[#11221A]">Riwayat Monitoring (12 Terakhir)</h3>
+              ${gens.length > 1 ? `
+                <select onchange="GVApp.setPlantGenFilter(this.value)" class="gv-input !w-auto !min-h-[36px] !py-1 !text-xs">
+                  <option value="ALL" ${state.plantHistoryGenFilter === 'ALL' ? 'selected' : ''}>Semua Generasi</option>
+                  ${gens.map(g => `<option value="${g}" ${String(state.plantHistoryGenFilter) === String(g) ? 'selected' : ''}>Generasi ${g}</option>`).join('')}
+                </select>` : ''}
+            </div>
+
+            ${history.length === 0 ? '<p class="text-sm text-[#7B9488] py-6 text-center">Belum ada riwayat monitoring untuk titik ini.</p>' : `
+              <div class="space-y-3">
+                ${history.map(h => `
+                  <div class="p-4 rounded-2xl bg-[#F8FCF9] border border-emerald-900/6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <div class="flex items-center gap-2 mb-1">
+                        <span class="font-bold text-sm text-[#11221A]">${esc(h.tglMonitoring)}</span>
+                        ${statusBadge(h.status)}
+                        <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">Gen ${h.generasi}</span>
+                      </div>
+                      <div class="text-xs text-[#4A6357]">
+                        Tinggi: <strong>${h.tinggiCm} cm</strong> • Diameter: <strong>${h.diameterMm} mm</strong> • Daun: <strong>${esc(h.kondisiDaun)}</strong>
+                      </div>
+                      ${h.catatan ? `<div class="text-xs text-[#647A6E] mt-1">"${esc(h.catatan)}"</div>` : ''}
+                    </div>
+                    <div class="text-right text-[11px] text-[#7B9488] shrink-0">
+                      <div>Petugas: <strong>${esc(h.petugas)}</strong></div>
+                      ${h.fotoURL ? `<a href="${esc(h.fotoURL)}" target="_blank" class="text-[#2FA36B] font-bold underline">Lihat Foto</a>` : ''}
+                    </div>
+                  </div>`).join('')}
+              </div>`}
+          </div>
+
+          ${(res.penyulaman && res.penyulaman.length) ? `
+          <div class="gv-card p-6">
+            <h3 class="text-base font-extrabold text-[#11221A] mb-3">Riwayat Penyulaman</h3>
+            <div class="space-y-2">
+              ${res.penyulaman.map(s => `
+                <div class="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200 text-xs flex flex-wrap justify-between gap-2">
+                  <div><strong>Gen ${s.generasiLama} → Gen ${s.generasiBaru}</strong> (${esc(s.jenisLama)} → ${esc(s.jenisBaru)})</div>
+                  <div class="text-[#647A6E]">Tgl Sulam: ${esc(s.tglSulam)} • Oleh: ${esc(s.petugas)}</div>
+                </div>`).join('')}
+            </div>
+          </div>` : ''}
+        </div>` : `
+        <div class="lg:col-span-7 gv-card p-8 flex flex-col items-center justify-center text-center">
+          <div class="botanical-orb mb-5 !w-24 !h-24"></div>
+          <h3 class="text-lg font-extrabold text-[#11221A] mb-2">Tampilan Informasi Publik</h3>
+          <p class="text-sm text-[#647A6E] max-w-md mb-5">
+            Detail koordinat GPS, riwayat monitoring bulanan, sumber bibit, serta formulir input hanya tersedia bagi petugas tim environment yang telah login.
+          </p>
+          <button onclick="GVApp.loginFromPlant('${esc(p.idTanaman)}')" class="gv-btn-primary">Masuk Sebagai Petugas</button>
+        </div>`}
+      </div>`;
+  }
+
+  /* ==================== 4. TAMBAH TANAMAN (SATUAN & MASSAL) ==================== */
+  function renderAddPlantView() {
+    return `
+      <div class="max-w-4xl mx-auto">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
+          <div>
+            <h2 class="text-2xl font-extrabold text-[#11221A]">Tambah Titik Tanam</h2>
+            <p class="text-xs text-[#647A6E]">ID unik & QR code dibuat otomatis per blok</p>
+          </div>
+          <div class="gv-pill-switch">
+            <button class="${state.addPlantTab === 'satuan' ? 'active' : ''}" onclick="GVApp.setAddPlantTab('satuan')">Satuan</button>
+            <button class="${state.addPlantTab === 'massal' ? 'active' : ''}" onclick="GVApp.setAddPlantTab('massal')">Massal (Batch)</button>
+          </div>
+        </div>
+
+        ${state.addPlantTab === 'satuan' ? `
+        <form onsubmit="GVApp.handleAddPlant(event)" class="gv-card p-6 sm:p-8 space-y-5">
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Blok Reklamasi *</label>
+              <select id="ap-blok" required onchange="GVApp.checkAddPlantPip()" class="gv-input">
+                ${state.bloks.map(b => `<option value="${esc(b.kodeBlok)}">${esc(b.kodeBlok)} — ${esc(b.namaBlok)}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Jenis Tanaman *</label>
+              <select id="ap-jenis" required class="gv-input">
+                ${state.jenisList.map(j => `<option value="${esc(j.kodeJenis)}">${esc(j.namaLokal)} (${esc(j.namaLatin)})</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Tanggal Tanam *</label>
+              <input id="ap-tgl" type="date" required value="${todayStr()}" class="gv-input" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Tinggi Awal (cm) *</label>
+              <input id="ap-tinggi" type="number" step="0.5" min="0" required value="40" class="gv-input" />
+            </div>
+            <div class="md:col-span-2">
+              <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Sumber Bibit</label>
+              <input id="ap-sumber" type="text" placeholder="Contoh: Nursery Internal Site" class="gv-input" />
+            </div>
+          </div>
+
+          <!-- GPS + Mini Map + Point-in-Polygon Check -->
+          <div class="p-4 rounded-2xl bg-[#F2F8F4] border border-emerald-900/8 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="text-xs font-extrabold text-[#11221A]">Koordinat GPS & Validasi Batas Blok</div>
+              <button type="button" onclick="GVApp.captureGpsForAddPlant()" class="gv-btn-soft !min-h-[38px] !px-3.5 !text-xs bg-white">📍 Ambil Lokasi GPS</button>
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+              <input id="ap-lat" type="number" step="any" placeholder="Latitude (mis. -1.2379)" oninput="GVApp.checkAddPlantPip()" class="gv-input !bg-white" />
+              <input id="ap-lng" type="number" step="any" placeholder="Longitude (mis. 116.8530)" oninput="GVApp.checkAddPlantPip()" class="gv-input !bg-white" />
+            </div>
+            <div id="ap-pip-status" class="text-xs font-semibold text-[#647A6E]">Klik "Ambil Lokasi GPS" atau klik langsung di peta di bawah.</div>
+            <div id="ap-outside-confirm-wrap" class="hidden p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-900">
+              <label class="flex items-start gap-2 cursor-pointer">
+                <input id="ap-confirm-outside" type="checkbox" class="mt-0.5" />
+                <span>Saya konfirmasi titik ini memang di tepi/luar poligon blok (toleransi akurasi GPS 3-10m) dan tetap ingin menyimpan.</span>
+              </label>
+            </div>
+            <div id="add-plant-map" class="w-full h-56 rounded-2xl"></div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Foto Awal (Kompresi Otomatis)</label>
+              <input id="ap-foto" type="file" accept="image/*" capture="environment" onchange="GVApp.previewCompressedPhoto(this, 'ap-foto-preview', 'ap-foto-b64')" class="gv-input !py-2.5" />
+              <input id="ap-foto-b64" type="hidden" />
+              <img id="ap-foto-preview" class="hidden mt-2 h-28 rounded-xl object-cover border border-emerald-900/10" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Catatan</label>
+              <textarea id="ap-catatan" rows="3" placeholder="Kondisi tanah, ajir, dsb." class="gv-input !min-h-[96px]"></textarea>
+            </div>
+          </div>
+
+          <button id="ap-submit-btn" type="submit" class="gv-btn-primary w-full">Simpan & Buat QR Code</button>
+        </form>` : `
+        <form onsubmit="GVApp.handleAddPlantsBatch(event)" class="gv-card p-6 sm:p-8 space-y-5">
+          <div class="p-4 rounded-2xl bg-[#E5F4EB] text-xs text-[#154D34]">
+            <strong>Mode Tambah Massal (PRD 4.3):</strong> Buat hingga 200 titik berurutan sekaligus tanpa celah. GPS & foto awal dilengkapi otomatis saat petugas memindai QR di lapangan.
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Blok Reklamasi *</label>
+              <select id="ab-blok" required class="gv-input">
+                ${state.bloks.map(b => `<option value="${esc(b.kodeBlok)}">${esc(b.kodeBlok)} — ${esc(b.namaBlok)}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Jenis Tanaman *</label>
+              <select id="ab-jenis" required class="gv-input">
+                ${state.jenisList.map(j => `<option value="${esc(j.kodeJenis)}">${esc(j.namaLokal)}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Tanggal Tanam *</label>
+              <input id="ab-tgl" type="date" required value="${todayStr()}" class="gv-input" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Jumlah Titik (1 - 200) *</label>
+              <input id="ab-jumlah" type="number" min="1" max="200" required value="24" class="gv-input" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Tinggi Awal Rata-rata (cm)</label>
+              <input id="ab-tinggi" type="number" min="0" value="40" class="gv-input" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Sumber Bibit</label>
+              <input id="ab-sumber" type="text" placeholder="Nursery Internal" class="gv-input" />
+            </div>
+          </div>
+          <button id="ab-submit-btn" type="submit" class="gv-btn-primary w-full">Buat Titik Massal & Siapkan QR</button>
+        </form>`}
+      </div>`;
+  }
+
+  /* ==================== 5. CETAK QR (A4 GRID, PRD 4.4) ==================== */
+  function renderPrintQrView() {
+    const selectedSet = new Set(state.qrSelectedIds);
+    const itemsToPrint = state.qrSelectedIds.length > 0
+      ? state.plantsList.filter(p => selectedSet.has(p.idTanaman))
+      : state.plantsList.slice(0, 24);
+
+    return `
+      <div class="no-print space-y-5 mb-6">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-2xl font-extrabold text-[#11221A]">Cetak Label QR (A4)</h2>
+            <p class="text-xs text-[#647A6E]">Label berisi QR, ID Tanaman, dan Kode Blok saja — siap laminasi & potong</p>
+          </div>
+          <button onclick="window.print()" class="gv-btn-primary">🖨️ Cetak A4 (${itemsToPrint.length} Label)</button>
+        </div>
+
+        <div class="gv-card p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+          <div>
+            <label class="block text-xs font-bold text-[#4A6357] mb-1">Filter Blok</label>
+            <select id="qr-filter-blok" onchange="GVApp.applyQrFilter()" class="gv-input !min-h-[42px]">
+              <option value="">Semua Blok</option>
+              ${state.bloks.map(b => `<option value="${esc(b.kodeBlok)}">${esc(b.kodeBlok)}</option>`).join('')}
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-[#4A6357] mb-1">Dari ID</label>
+            <input id="qr-range-start" type="text" placeholder="GV-A01-0001" class="gv-input !min-h-[42px]" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-[#4A6357] mb-1">Sampai ID</label>
+            <input id="qr-range-end" type="text" placeholder="GV-A01-0024" class="gv-input !min-h-[42px]" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-[#4A6357] mb-1">Kolom x Baris A4</label>
+            <select onchange="GVApp.setQrCols(this.value)" class="gv-input !min-h-[42px]">
+              <option value="3" ${state.qrCols === 3 ? 'selected' : ''}>3 Kolom (Default 3x8)</option>
+              <option value="4" ${state.qrCols === 4 ? 'selected' : ''}>4 Kolom (Padat 4x8)</option>
+              <option value="2" ${state.qrCols === 2 ? 'selected' : ''}>2 Kolom (Besar 2x5)</option>
+            </select>
+          </div>
+          <div class="flex gap-2">
+            <button onclick="GVApp.applyQrFilter()" class="gv-btn-soft !min-h-[42px] flex-1">Terapkan</button>
+            <button onclick="GVApp.clearQrSelection()" class="gv-btn-soft !min-h-[42px]">Reset</button>
+          </div>
+        </div>
+
+        <!-- Checkbox Picker -->
+        <div class="gv-card p-4">
+          <div class="text-xs font-bold text-[#4A6357] mb-2">Pilih manual (${state.qrSelectedIds.length} dicentang; kosong = cetak 24 teratas):</div>
+          <div class="flex flex-wrap gap-2 max-h-36 overflow-y-auto">
+            ${state.plantsList.slice(0, 60).map(p => `
+              <label class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer border ${selectedSet.has(p.idTanaman) ? 'bg-[#154D34] text-white border-[#154D34]' : 'bg-[#F8FCF9] text-[#11221A] border-emerald-900/10'}">
+                <input type="checkbox" class="hidden" ${selectedSet.has(p.idTanaman) ? 'checked' : ''} onchange="GVApp.toggleQrSelect('${esc(p.idTanaman)}')" />
+                ${esc(p.idTanaman)}
+              </label>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+
+      <!-- PRINTABLE A4 GRID -->
+      <div class="gv-card p-5 print-only-area">
+        <div id="qr-print-grid" class="qr-print-sheet" style="grid-template-columns: repeat(${state.qrCols}, minmax(0, 1fr));">
+          ${itemsToPrint.map(p => `
+            <div class="qr-label-card" data-qr-id="${esc(p.idTanaman)}">
+              <div class="qr-canvas-box w-[112px] h-[112px] flex items-center justify-center mb-1.5"></div>
+              <div class="text-xs font-extrabold tracking-wide text-[#11221A]">${esc(p.idTanaman)}</div>
+              <div class="text-[11px] font-bold text-[#4A6357]">BLOK ${esc(p.kodeBlok)}</div>
+            </div>
+          `).join('')}
+        </div>
+      </div>`;
+  }
+
+  /* ==================== 6. FORM MONITORING BULANAN ==================== */
+  function renderMonitoringView() {
+    const p = state.plantDetail && state.plantDetail.plant;
+    if (!p) return '<div class="gv-card p-8 text-center">Pilih tanaman terlebih dahulu.</div>';
+
+    return `
+      <div class="max-w-2xl mx-auto">
+        <button onclick="GVApp.openPlant('${esc(p.idTanaman)}')" class="gv-btn-soft !min-h-[40px] !px-4 !text-xs mb-4">← Kembali ke ${esc(p.idTanaman)}</button>
+        <form onsubmit="GVApp.handleMonitoringSubmit(event)" class="gv-card p-6 sm:p-8 space-y-5">
+          <div class="flex items-center justify-between border-b border-emerald-900/8 pb-4">
+            <div>
+              <div class="text-xs font-bold text-[#2FA36B]">Input Monitoring Bulanan</div>
+              <h2 class="text-xl font-extrabold text-[#11221A]">${esc(p.idTanaman)} • ${esc(p.namaJenis)}</h2>
+              <div class="text-xs text-[#647A6E]">Blok ${esc(p.kodeBlok)} • Generasi ${p.generasiAktif}</div>
+            </div>
+            ${statusBadge(p.statusTerakhir)}
+          </div>
+
+          <input id="mon-uuid" type="hidden" value="${generateUuid()}" />
+
+          <!-- Big tactile status buttons (PRD 7) -->
+          <div>
+            <label class="block text-xs font-bold text-[#4A6357] mb-2">Status Tanaman Saat Ini *</label>
+            <div class="grid grid-cols-3 gap-2.5">
+              ${['Hidup', 'Sakit', 'Mati'].map((st, idx) => `
+                <label class="cursor-pointer">
+                  <input type="radio" name="mon-status" value="${st}" ${idx === 0 ? 'checked' : ''} class="peer hidden" />
+                  <div class="min-h-[54px] rounded-2xl border-2 border-emerald-900/10 flex flex-col items-center justify-center font-extrabold text-sm transition
+                    ${st === 'Hidup' ? 'peer-checked:bg-emerald-600 peer-checked:text-white peer-checked:border-emerald-600' :
+                      st === 'Sakit' ? 'peer-checked:bg-amber-500 peer-checked:text-white peer-checked:border-amber-500' :
+                      'peer-checked:bg-red-600 peer-checked:text-white peer-checked:border-red-600'}">
+                    <span>${st === 'Hidup' ? '🌿' : st === 'Sakit' ? '⚠️' : '🍂'} ${st}</span>
+                  </div>
+                </label>
+              `).join('')}
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Tanggal *</label>
+              <input id="mon-tgl" type="date" required value="${todayStr()}" class="gv-input" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Tinggi (cm) *</label>
+              <input id="mon-tinggi" type="number" step="0.5" min="0" required value="${p.tinggiTerakhirCm || 0}" class="gv-input" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Diameter Batang (mm)</label>
+              <input id="mon-diameter" type="number" step="0.1" min="0" value="15" class="gv-input" />
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Kondisi Daun *</label>
+            <select id="mon-daun" class="gv-input">
+              <option value="Segar">Segar</option>
+              <option value="Menguning">Menguning</option>
+              <option value="Layu">Layu</option>
+              <option value="Berbercak/Hama">Berbercak/Hama</option>
+              <option value="Gugur">Gugur</option>
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Foto Monitoring (1 Foto, Kompresi Otomatis)</label>
+            <input id="mon-foto" type="file" accept="image/*" capture="environment" onchange="GVApp.previewCompressedPhoto(this, 'mon-foto-preview', 'mon-foto-b64')" class="gv-input !py-2.5" />
+            <input id="mon-foto-b64" type="hidden" />
+            <img id="mon-foto-preview" class="hidden mt-2 h-32 rounded-xl object-cover" />
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Catatan Lapangan</label>
+            <textarea id="mon-catatan" rows="2" placeholder="Catatan pertumbuhan, gulma, hama, dsb." class="gv-input !min-h-[80px]"></textarea>
+          </div>
+
+          <button id="mon-submit-btn" type="submit" class="gv-btn-primary w-full">Simpan Monitoring</button>
+        </form>
+      </div>`;
+  }
+
+  /* ==================== 7. FORM PENYULAMAN ==================== */
+  function renderSulamView() {
+    const p = state.plantDetail && state.plantDetail.plant;
+    if (!p) return '<div class="gv-card p-8 text-center">Pilih tanaman terlebih dahulu.</div>';
+
+    return `
+      <div class="max-w-2xl mx-auto">
+        <button onclick="GVApp.openPlant('${esc(p.idTanaman)}')" class="gv-btn-soft !min-h-[40px] !px-4 !text-xs mb-4">← Kembali ke ${esc(p.idTanaman)}</button>
+        <form onsubmit="GVApp.handleSulamSubmit(event)" class="gv-card p-6 sm:p-8 space-y-5">
+          <div>
+            <div class="text-xs font-bold text-amber-700">Penyulaman Tanaman Pengganti</div>
+            <h2 class="text-xl font-extrabold text-[#11221A]">${esc(p.idTanaman)} (Gen ${p.generasiAktif} → Gen ${p.generasiAktif + 1})</h2>
+            <p class="text-xs text-[#647A6E] mt-1">QR code tetap sama. Riwayat generasi lama tetap tersimpan dan status titik kembali <strong>Hidup</strong>.</p>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Tanggal Sulam *</label>
+              <input id="sul-tgl" type="date" required value="${todayStr()}" class="gv-input" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Jenis Pengganti *</label>
+              <select id="sul-jenis" required class="gv-input">
+                ${state.jenisList.map(j => `<option value="${esc(j.kodeJenis)}" ${j.kodeJenis === p.kodeJenis ? 'selected' : ''}>${esc(j.namaLokal)}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Tinggi Awal Baru (cm) *</label>
+              <input id="sul-tinggi" type="number" step="0.5" min="0" required value="40" class="gv-input" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Sumber Bibit Baru</label>
+              <input id="sul-sumber" type="text" value="${esc(p.sumberBibit || '')}" class="gv-input" />
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Foto Awal Generasi Baru</label>
+            <input type="file" accept="image/*" capture="environment" onchange="GVApp.previewCompressedPhoto(this, 'sul-foto-preview', 'sul-foto-b64')" class="gv-input !py-2.5" />
+            <input id="sul-foto-b64" type="hidden" />
+            <img id="sul-foto-preview" class="hidden mt-2 h-32 rounded-xl object-cover" />
+          </div>
+
+          <button id="sul-submit-btn" type="submit" class="gv-btn-primary w-full">Simpan Penyulaman</button>
+        </form>
+      </div>`;
+  }
+
+  /* ==================== 8. DASHBOARD SURVIVAL RATE (CARE INSIGHTS STYLE) ==================== */
+  function renderDashboardView() {
+    const d = state.dashboard;
+    if (!d) return '<div class="gv-card p-12 text-center text-sm text-[#647A6E]">Memuat dashboard survival rate...</div>';
+    const ov = d.overall;
+    const trendPts = (d.trends || []).map(t => ({ label: t.periode.slice(5), value: t.survivalRate }));
+
+    const activeActionList = state.actionTab === 'sakit' ? d.actions.sakit :
+                             state.actionTab === 'mati' ? d.actions.mati : d.actions.belumMonitor;
+
+    return `
+      <div class="space-y-5">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 class="text-2xl font-extrabold text-[#11221A]">Care Insights & Survival Rate</h2>
+            <p class="text-xs text-[#647A6E]">Periode ${esc(d.periode)} • Rumus: Hidup (Gen Aktif) ÷ Total Titik × 100%</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <div class="gv-pill-switch">
+              <button class="${state.dashboardTab === 'blok' ? 'active' : ''}" onclick="GVApp.setDashboardTab('blok')">Per Blok</button>
+              <button class="${state.dashboardTab === 'tren' ? 'active' : ''}" onclick="GVApp.setDashboardTab('tren')">Tren</button>
+              <button class="${state.dashboardTab === 'aksi' ? 'active' : ''}" onclick="GVApp.setDashboardTab('aksi')">Tindakan</button>
+            </div>
+            <button onclick="GVApp.navigate('dashboard', {forceRefresh:true})" class="w-10 h-10 rounded-full bg-white border border-emerald-900/10 flex items-center justify-center" title="Muat Ulang">🔄</button>
+          </div>
+        </div>
+
+        <!-- DESKTOP BENTO INSIGHTS -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <!-- Vertical Gradient Bar Chart (Ref UI Center Screen: Soil Moisture style) -->
+          <div class="lg:col-span-7 gv-card p-6 ${state.dashboardTab === 'aksi' ? 'hidden lg:block' : ''}">
+            <div class="flex items-center justify-between mb-2">
+              <div class="flex items-center gap-2.5">
+                <span class="w-9 h-9 rounded-full bg-[#E5F4EB] flex items-center justify-center">🌱</span>
+                <div>
+                  <div class="text-sm font-extrabold text-[#11221A]">Survival Rate per Blok</div>
+                  <div class="text-xs text-[#647A6E]">Klik batang blok untuk melihat daftar tanamannya</div>
+                </div>
+              </div>
+              <span class="text-xs font-extrabold px-3 py-1 rounded-full bg-[#154D34] text-white">Total: ${ov.survivalRate}%</span>
+            </div>
+            ${renderBlockBarChart(d.perBlok)}
+          </div>
+
+          <!-- 2x2 Metric Mini Cards (Ref UI Sunlight / Humidity style) -->
+          <div class="lg:col-span-5 grid grid-cols-2 gap-4">
+            <div class="gv-card p-5 flex flex-col justify-between">
+              <div class="flex items-center gap-2 text-xs font-bold text-[#4A6357]"><span>🌿</span> Hidup</div>
+              <div class="my-2">
+                <div class="text-3xl font-extrabold text-[#11221A]">${ov.hidup}</div>
+                <div class="text-xs text-[#647A6E]">dari ${ov.totalTitik} titik</div>
+              </div>
+              <div class="w-full h-2 rounded-full bg-[#E5F4EB] overflow-hidden">
+                <div class="h-full bg-[#2FA36B] rounded-full" style="width:${ov.survivalRate}%"></div>
+              </div>
+              <div class="text-[11px] font-bold text-[#2FA36B] mt-1.5">Survive ${ov.survivalRate}%</div>
+            </div>
+
+            <div class="gv-card p-5 flex flex-col justify-between">
+              <div class="flex items-center gap-2 text-xs font-bold text-[#4A6357]"><span>⚠️</span> Sakit</div>
+              <div class="my-2">
+                <div class="text-3xl font-extrabold text-amber-700">${ov.sakit}</div>
+                <div class="text-xs text-[#647A6E]">Perlu treatment</div>
+              </div>
+              <div class="w-full h-2 rounded-full bg-amber-100 overflow-hidden">
+                <div class="h-full bg-amber-500 rounded-full" style="width:${ov.totalTitik ? Math.round((ov.sakit/ov.totalTitik)*100) : 0}%"></div>
+              </div>
+              <div class="text-[11px] font-bold text-amber-700 mt-1.5">Tidak dihitung survive</div>
+            </div>
+
+            <div class="gv-card p-5 flex flex-col justify-between">
+              <div class="flex items-center gap-2 text-xs font-bold text-[#4A6357]"><span>🍂</span> Mati</div>
+              <div class="my-2">
+                <div class="text-3xl font-extrabold text-red-700">${ov.mati}</div>
+                <div class="text-xs text-[#647A6E]">Perlu penyulaman</div>
+              </div>
+              <div class="w-full h-2 rounded-full bg-red-100 overflow-hidden">
+                <div class="h-full bg-red-500 rounded-full" style="width:${ov.totalTitik ? Math.round((ov.mati/ov.totalTitik)*100) : 0}%"></div>
+              </div>
+              <div class="text-[11px] font-bold text-red-700 mt-1.5">Total sulam: ${ov.totalPenyulaman}x</div>
+            </div>
+
+            <div class="gv-card p-5 flex flex-col justify-between">
+              <div class="flex items-center gap-2 text-xs font-bold text-[#4A6357]"><span>📅</span> Belum Monitor</div>
+              <div class="my-2">
+                <div class="text-3xl font-extrabold text-[#11221A]">${ov.belumDimonitorBulanIni}</div>
+                <div class="text-xs text-[#647A6E]">Bulan ${esc(d.periode)}</div>
+              </div>
+              <div class="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                <div class="h-full bg-[#154D34] rounded-full" style="width:${ov.totalTitik ? Math.round(((ov.totalTitik - ov.belumDimonitorBulanIni)/ov.totalTitik)*100) : 0}%"></div>
+              </div>
+              <div class="text-[11px] font-bold text-[#154D34] mt-1.5">Cakupan ${ov.totalTitik ? Math.round(((ov.totalTitik - ov.belumDimonitorBulanIni)/ov.totalTitik)*100) : 0}%</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- MONTHLY TREND & PER-BLOK TABLE -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 ${state.dashboardTab === 'aksi' ? 'hidden lg:grid' : ''}">
+          <div class="lg:col-span-5 gv-card p-6">
+            <h3 class="text-base font-extrabold text-[#11221A] mb-1">Tren Bulanan</h3>
+            <p class="text-xs text-[#647A6E] mb-3">Perkembangan persentase survival rate</p>
+            ${renderSparklineSvg(trendPts, '%', 110)}
+          </div>
+          <div class="lg:col-span-7 gv-card p-6 overflow-x-auto">
+            <h3 class="text-base font-extrabold text-[#11221A] mb-3">Ringkasan Detail per Blok</h3>
+            <table class="w-full text-left text-xs sm:text-sm">
+              <thead>
+                <tr class="text-[#647A6E] border-b border-emerald-900/10">
+                  <th class="py-2 pr-3">Blok</th>
+                  <th class="py-2 px-2">Titik</th>
+                  <th class="py-2 px-2 text-emerald-700">Hidup</th>
+                  <th class="py-2 px-2 text-amber-700">Sakit</th>
+                  <th class="py-2 px-2 text-red-700">Mati</th>
+                  <th class="py-2 px-2">Belum Mon.</th>
+                  <th class="py-2 pl-2 text-right">Survival</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-emerald-900/6">
+                ${d.perBlok.map(b => `
+                  <tr class="hover:bg-[#F2F8F4] cursor-pointer" onclick="GVApp.filterPlantsByBlok('${esc(b.kodeBlok)}')">
+                    <td class="py-2.5 pr-3 font-extrabold text-[#154D34]">${esc(b.kodeBlok)}</td>
+                    <td class="py-2.5 px-2 font-semibold">${b.totalTitik}</td>
+                    <td class="py-2.5 px-2 font-bold text-emerald-700">${b.hidup}</td>
+                    <td class="py-2.5 px-2 font-bold text-amber-700">${b.sakit}</td>
+                    <td class="py-2.5 px-2 font-bold text-red-700">${b.mati}</td>
+                    <td class="py-2.5 px-2">${b.belumDimonitorBulanIni}</td>
+                    <td class="py-2.5 pl-2 text-right font-extrabold">${b.survivalRate}%</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- ACTIONABLE LISTS (SAKIT / MATI / BELUM MONITOR) -->
+        <div class="gv-card p-6">
+          <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <h3 class="text-base font-extrabold text-[#11221A]">Daftar Titik Perlu Tindakan</h3>
+            <div class="gv-pill-switch">
+              <button class="${state.actionTab === 'sakit' ? 'active' : ''}" onclick="GVApp.setActionTab('sakit')">Sakit (${d.actions.sakit.length})</button>
+              <button class="${state.actionTab === 'mati' ? 'active' : ''}" onclick="GVApp.setActionTab('mati')">Mati (${d.actions.mati.length})</button>
+              <button class="${state.actionTab === 'belum' ? 'active' : ''}" onclick="GVApp.setActionTab('belum')">Belum Mon. (${d.actions.belumMonitor.length})</button>
+            </div>
+          </div>
+          ${activeActionList.length === 0
+            ? '<p class="text-sm text-[#7B9488] py-6 text-center">Tidak ada titik dalam kategori ini. Kerja bagus!</p>'
+            : `<div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                ${activeActionList.map(it => `
+                  <div onclick="GVApp.openPlant('${esc(it.idTanaman)}')" class="p-4 rounded-2xl bg-[#F8FCF9] hover:bg-[#E5F4EB] border border-emerald-900/8 cursor-pointer flex items-center justify-between gap-2 transition">
+                    <div>
+                      <div class="font-extrabold text-sm text-[#154D34]">${esc(it.idTanaman)}</div>
+                      <div class="text-xs text-[#4A6357]">${esc(it.namaJenis)} • Blok ${esc(it.kodeBlok)}</div>
+                      <div class="text-[11px] text-[#7B9488] mt-0.5">Monitor terakhir: ${esc(it.tglMonitorTerakhir)}</div>
+                    </div>
+                    <div class="text-right">
+                      ${statusBadge(it.status)}
+                      <div class="text-[11px] font-bold text-[#2FA36B] mt-1">Buka →</div>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>`}
+        </div>
+      </div>`;
+  }
+
+  /* ==================== 9. PETA LOKASI & BATAS BLOK (PRD 4.11) ==================== */
+  function renderMapView() {
+    return `
+      <div class="space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-2xl font-extrabold text-[#11221A]">Peta Lokasi & Batas Blok</h2>
+            <p class="text-xs text-[#647A6E]">Gunakan tombol GPS untuk mengetahui posisi Anda terhadap poligon blok SHP</p>
+          </div>
+          <div class="flex gap-2">
+            <button onclick="GVApp.locateUserOnFullMap()" class="gv-btn-primary !min-h-[42px]">📍 Cek Posisi Saya</button>
+            <button onclick="GVApp.navigate('add-plant')" class="gv-btn-soft !min-h-[42px]">➕ Tambah Titik</button>
+          </div>
+        </div>
+
+        <div id="map-position-banner" class="gv-card p-4 flex flex-wrap items-center justify-between gap-2 text-sm">
+          <span class="text-[#4A6357] font-semibold">Menampilkan ${state.boundaries.length} poligon batas blok. Klik "Cek Posisi Saya" untuk aktivasi GPS.</span>
+        </div>
+
+        <div class="gv-card p-2 sm:p-3">
+          <div id="full-location-map" class="w-full h-[62vh] min-h-[380px] rounded-2xl"></div>
+        </div>
+      </div>`;
+  }
+
+  /* ==================== 10. PANEL ADMIN (PRD 4.9 & 4.11) ==================== */
+  function renderAdminView() {
+    return `
+      <div class="space-y-5">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 class="text-2xl font-extrabold text-[#11221A]">Panel Admin</h2>
+            <p class="text-xs text-[#647A6E]">Kelola pengguna, master blok & SHP, master jenis, koreksi data, dan log audit</p>
+          </div>
+          <div class="gv-pill-switch overflow-x-auto max-w-full">
+            <button class="${state.adminTab === 'users' ? 'active' : ''}" onclick="GVApp.setAdminTab('users')">Akun</button>
+            <button class="${state.adminTab === 'blok' ? 'active' : ''}" onclick="GVApp.setAdminTab('blok')">Blok & SHP</button>
+            <button class="${state.adminTab === 'jenis' ? 'active' : ''}" onclick="GVApp.setAdminTab('jenis')">Jenis</button>
+            <button class="${state.adminTab === 'koreksi' ? 'active' : ''}" onclick="GVApp.setAdminTab('koreksi')">Koreksi</button>
+            <button class="${state.adminTab === 'audit' ? 'active' : ''}" onclick="GVApp.setAdminTab('audit')">Audit</button>
+          </div>
+        </div>
+
+        ${state.adminTab === 'users' ? renderAdminUsersTab() :
+          state.adminTab === 'blok' ? renderAdminBlokTab() :
+          state.adminTab === 'jenis' ? renderAdminJenisTab() :
+          state.adminTab === 'koreksi' ? renderAdminKoreksiTab() :
+          renderAdminAuditTab()}
+      </div>`;
+  }
+
+  function renderAdminUsersTab() {
+    return `
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <form onsubmit="GVApp.handleAdminCreateUser(event)" class="lg:col-span-4 gv-card p-6 space-y-3.5 h-fit">
+          <h3 class="text-base font-extrabold text-[#11221A]">Tambah Akun Baru</h3>
+          <input id="au-username" type="text" required placeholder="Username (huruf kecil)" class="gv-input" />
+          <input id="au-nama" type="text" required placeholder="Nama Lengkap" class="gv-input" />
+          <input id="au-pass" type="password" required minlength="6" placeholder="Password (min. 6 karakter)" class="gv-input" />
+          <select id="au-role" class="gv-input">
+            <option value="Pengguna">Pengguna (Petugas Lapangan)</option>
+            <option value="Admin">Admin (Koordinator)</option>
+          </select>
+          <button type="submit" class="gv-btn-primary w-full">Buat Akun</button>
+        </form>
+
+        <div class="lg:col-span-8 gv-card p-6 overflow-x-auto">
+          <h3 class="text-base font-extrabold text-[#11221A] mb-4">Daftar Pengguna (${state.adminUsers.length})</h3>
+          <table class="w-full text-left text-xs sm:text-sm">
+            <thead>
+              <tr class="text-[#647A6E] border-b border-emerald-900/10">
+                <th class="py-2">Username</th><th class="py-2">Nama</th><th class="py-2">Peran</th><th class="py-2">Status</th><th class="py-2 text-right">Aksi</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-emerald-900/6">
+              ${state.adminUsers.map(u => `
+                <tr>
+                  <td class="py-3 font-bold">${esc(u.username)}</td>
+                  <td class="py-3">${esc(u.namaLengkap)}</td>
+                  <td class="py-3"><span class="px-2.5 py-0.5 rounded-full text-xs font-bold ${u.role === 'Admin' ? 'bg-[#154D34] text-white' : 'bg-[#E5F4EB] text-[#154D34]'}">${esc(u.role)}</span></td>
+                  <td class="py-3">${u.aktif ? '<span class="text-emerald-700 font-bold">Aktif</span>' : '<span class="text-red-600 font-bold">Nonaktif</span>'}</td>
+                  <td class="py-3 text-right space-x-1.5">
+                    <button onclick="GVApp.promptResetPassword('${esc(u.username)}')" class="text-xs font-bold text-[#154D34] underline">Reset PW</button>
+                    <button onclick="GVApp.toggleUserActive('${esc(u.username)}', ${!u.aktif})" class="text-xs font-bold ${u.aktif ? 'text-red-600' : 'text-emerald-700'} underline">${u.aktif ? 'Nonaktifkan' : 'Aktifkan'}</button>
+                  </td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+  }
+
+  function renderAdminBlokTab() {
+    return `
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div class="lg:col-span-5 space-y-5">
+          <form onsubmit="GVApp.handleAdminSaveBlok(event)" class="gv-card p-6 space-y-3">
+            <h3 class="text-base font-extrabold text-[#11221A]">Tambah / Edit Master Blok</h3>
+            <div class="grid grid-cols-2 gap-3">
+              <input id="abk-kode" type="text" required placeholder="Kode (mis. A01)" class="gv-input" />
+              <input id="abk-luas" type="number" step="0.01" placeholder="Luas (Ha)" class="gv-input" />
+            </div>
+            <input id="abk-nama" type="text" required placeholder="Nama Blok" class="gv-input" />
+            <input id="abk-target" type="number" placeholder="Target Jumlah Titik" class="gv-input" />
+            <input id="abk-ket" type="text" placeholder="Keterangan" class="gv-input" />
+            <button type="submit" class="gv-btn-primary w-full">Simpan Blok</button>
+          </form>
+
+          <!-- UNGGAH SHP BATAS BLOK (PRD 4.11) -->
+          <div class="gv-card p-6 space-y-3.5">
+            <h3 class="text-base font-extrabold text-[#11221A]">🗺️ Unggah SHP Batas Blok (.zip)</h3>
+            <p class="text-xs text-[#647A6E]">Pilih file <code>.zip</code> berisi <code>.shp, .dbf, .shx, .prj</code> (maks. 10 MB). Konversi ke GeoJSON dilakukan di browser.</p>
+            <div>
+              <label class="block text-xs font-bold text-[#4A6357] mb-1">Proyeksi (jika .prj tidak ada / koordinat UTM)</label>
+              <select id="shp-proj" class="gv-input !min-h-[42px]">
+                <option value="EPSG:4326">Otomatis / WGS84 (EPSG:4326)</option>
+                <option value="EPSG:32748">UTM Zone 48S (Sumatera/Jawa Barat)</option>
+                <option value="EPSG:32749">UTM Zone 49S (Jawa/Kalimantan Barat)</option>
+                <option value="EPSG:32750">UTM Zone 50S (Kalimantan Timur/Selatan)</option>
+                <option value="EPSG:32751">UTM Zone 51S (Sulawesi)</option>
+                <option value="EPSG:32752">UTM Zone 52S (Maluku/NTT)</option>
+              </select>
+            </div>
+            <input id="shp-zip-input" type="file" accept=".zip" onchange="GVApp.handleShpFileSelect(this)" class="gv-input !py-2.5" />
+
+            ${state.shpPreview ? `
+              <div class="p-3.5 rounded-2xl bg-[#F2F8F4] space-y-3">
+                <div class="text-xs font-bold text-[#154D34]">✓ Terbaca ${state.shpPreview.featureCount} poligon!</div>
+                <div id="shp-preview-map" class="w-full h-44 rounded-xl"></div>
+                <div>
+                  <label class="block text-xs font-bold text-[#4A6357] mb-1">Kolom Atribut Kode Blok (atau pilih 1 blok manual)</label>
+                  <select id="shp-attr-col" class="gv-input !min-h-[40px] !bg-white">
+                    <option value="">-- Terapkan semua poligon ke 1 Blok --</option>
+                    ${state.shpPreview.attrKeys.map(k => `<option value="${esc(k)}">Kolom: ${esc(k)}</option>`).join('')}
+                  </select>
+                </div>
+                <input id="shp-single-kode" type="text" placeholder="Jika 1 blok, isi Kode Blok (mis. A01)" class="gv-input !min-h-[40px] !bg-white" />
+                <button type="button" onclick="GVApp.handleSaveShpGeoJson()" class="gv-btn-primary w-full">Simpan Batas SHP ke Drive</button>
+              </div>` : ''}
+          </div>
+        </div>
+
+        <div class="lg:col-span-7 gv-card p-6 overflow-x-auto">
+          <h3 class="text-base font-extrabold text-[#11221A] mb-4">Master Blok (${state.bloks.length})</h3>
+          <table class="w-full text-left text-xs sm:text-sm">
+            <thead>
+              <tr class="text-[#647A6E] border-b border-emerald-900/10">
+                <th class="py-2">Kode</th><th class="py-2">Nama Blok</th><th class="py-2">Luas</th><th class="py-2">Target</th><th class="py-2">SHP/GeoJSON</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-emerald-900/6">
+              ${state.bloks.map(b => `
+                <tr>
+                  <td class="py-3 font-extrabold text-[#154D34]">${esc(b.kodeBlok)}</td>
+                  <td class="py-3">${esc(b.namaBlok)}</td>
+                  <td class="py-3">${b.luasHa} Ha</td>
+                  <td class="py-3">${b.targetJumlahTitik}</td>
+                  <td class="py-3">${b.geoJsonFileId ? '<span class="px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">✓ Tersedia</span>' : '<span class="text-[#7B9488]">Belum</span>'}</td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+  }
+
+  function renderAdminJenisTab() {
+    return `
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <form onsubmit="GVApp.handleAdminSaveJenis(event)" class="lg:col-span-4 gv-card p-6 space-y-3 h-fit">
+          <h3 class="text-base font-extrabold text-[#11221A]">Tambah / Edit Jenis</h3>
+          <input id="aj-kode" type="text" required placeholder="Kode (mis. SGN)" class="gv-input" />
+          <input id="aj-lokal" type="text" required placeholder="Nama Lokal (mis. Sengon)" class="gv-input" />
+          <input id="aj-latin" type="text" placeholder="Nama Latin" class="gv-input" />
+          <input id="aj-ket" type="text" placeholder="Keterangan" class="gv-input" />
+          <button type="submit" class="gv-btn-primary w-full">Simpan Jenis</button>
+        </form>
+        <div class="lg:col-span-8 gv-card p-6 overflow-x-auto">
+          <h3 class="text-base font-extrabold text-[#11221A] mb-4">Master Jenis Tanaman (${state.jenisList.length})</h3>
+          <table class="w-full text-left text-xs sm:text-sm">
+            <thead>
+              <tr class="text-[#647A6E] border-b border-emerald-900/10">
+                <th class="py-2">Kode</th><th class="py-2">Nama Lokal</th><th class="py-2">Nama Latin</th><th class="py-2">Keterangan</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-emerald-900/6">
+              ${state.jenisList.map(j => `
+                <tr>
+                  <td class="py-3 font-extrabold text-[#154D34]">${esc(j.kodeJenis)}</td>
+                  <td class="py-3 font-bold">${esc(j.namaLokal)}</td>
+                  <td class="py-3 italic text-[#4A6357]">${esc(j.namaLatin)}</td>
+                  <td class="py-3 text-[#647A6E]">${esc(j.keterangan)}</td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+  }
+
+  function renderAdminKoreksiTab() {
+    return `
+      <div class="gv-card p-6 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-base font-extrabold text-[#11221A]">Koreksi & Hapus Data Tanaman (Tercatat di Log Audit)</h3>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs sm:text-sm">
+            <thead>
+              <tr class="text-[#647A6E] border-b border-emerald-900/10">
+                <th class="py-2">ID</th><th class="py-2">Blok</th><th class="py-2">Jenis</th><th class="py-2">Status</th><th class="py-2 text-right">Aksi</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-emerald-900/6">
+              ${state.plantsList.slice(0, 40).map(p => `
+                <tr>
+                  <td class="py-2.5 font-extrabold text-[#154D34]">${esc(p.idTanaman)}</td>
+                  <td class="py-2.5">${esc(p.kodeBlok)}</td>
+                  <td class="py-2.5">${esc(p.namaJenis)}</td>
+                  <td class="py-2.5">${statusBadge(p.statusTerakhir)}</td>
+                  <td class="py-2.5 text-right space-x-2">
+                    <button onclick="GVApp.openEditPlantModal('${esc(p.idTanaman)}','${esc(p.kodeJenis)}','${esc(p.statusTerakhir)}')" class="text-xs font-bold text-[#154D34] underline">Koreksi</button>
+                    <button onclick="GVApp.confirmDeletePlant('${esc(p.idTanaman)}')" class="text-xs font-bold text-red-600 underline">Hapus</button>
+                  </td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+  }
+
+  function renderAdminAuditTab() {
+    return `
+      <div class="gv-card p-6 overflow-x-auto">
+        <h3 class="text-base font-extrabold text-[#11221A] mb-4">Log Audit Aktivitas Admin</h3>
+        <table class="w-full text-left text-xs sm:text-sm">
+          <thead>
+            <tr class="text-[#647A6E] border-b border-emerald-900/10">
+              <th class="py-2">Waktu</th><th class="py-2">User</th><th class="py-2">Aksi</th><th class="py-2">Target</th><th class="py-2">Detail</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-emerald-900/6">
+            ${state.adminAudit.map(l => `
+              <tr>
+                <td class="py-2.5 text-[#647A6E] whitespace-nowrap">${esc(l.waktu.slice(0, 19).replace('T', ' '))}</td>
+                <td class="py-2.5 font-bold">${esc(l.username)}</td>
+                <td class="py-2.5"><span class="px-2 py-0.5 rounded-lg bg-[#E5F4EB] text-[#154D34] font-bold text-[11px]">${esc(l.aksi)}</span></td>
+                <td class="py-2.5 font-semibold">${esc(l.target)}</td>
+                <td class="py-2.5 text-[#4A6357]">${esc(l.detail)}</td>
+              </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>`;
+  }
+
+  /* ==================== MAP INITIALIZERS ==================== */
+  let addPlantMap = null;
+  let addPlantMarker = null;
+  let fullMap = null;
+  let fullUserMarker = null;
+  let fullUserCircle = null;
+
+  function initPlantMiniMap(plant) {
+    const map = GVMapShp.createLeafletMap('plant-mini-map', [plant.lat, plant.lng], 16);
+    if (!map) return;
+    GVMapShp.renderBlockPolygons(map, state.boundaries, plant.kodeBlok);
+    L.marker([plant.lat, plant.lng]).addTo(map).bindPopup('<strong>' + esc(plant.idTanaman) + '</strong>').openPopup();
+  }
+
+  function initAddPlantMap() {
+    const firstBlok = state.bloks[0];
+    const center = firstBlok && firstBlok.pusatLat ? [firstBlok.pusatLat, firstBlok.pusatLng] : [-1.239, 116.855];
+    addPlantMap = GVMapShp.createLeafletMap('add-plant-map', center, 15);
+    if (!addPlantMap) return;
+    const grp = GVMapShp.renderBlockPolygons(addPlantMap, state.boundaries);
+    if (grp && grp.getBounds().isValid()) addPlantMap.fitBounds(grp.getBounds().pad(0.15));
+
+    addPlantMap.on('click', (e) => {
+      setAddPlantMarker(e.latlng.lat.toFixed(6), e.latlng.lng.toFixed(6));
+    });
+  }
+
+  function setAddPlantMarker(lat, lng) {
+    const latEl = document.getElementById('ap-lat');
+    const lngEl = document.getElementById('ap-lng');
+    if (latEl) latEl.value = lat;
+    if (lngEl) lngEl.value = lng;
+    if (addPlantMap) {
+      if (addPlantMarker) addPlantMap.removeLayer(addPlantMarker);
+      addPlantMarker = L.marker([Number(lat), Number(lng)]).addTo(addPlantMap);
+      addPlantMap.setView([Number(lat), Number(lng)], Math.max(addPlantMap.getZoom(), 16));
+    }
+    checkAddPlantPip();
+  }
+
+  function checkAddPlantPip() {
+    const lat = parseFloat((document.getElementById('ap-lat') || {}).value);
+    const lng = parseFloat((document.getElementById('ap-lng') || {}).value);
+    const kodeBlok = (document.getElementById('ap-blok') || {}).value;
+    const statusEl = document.getElementById('ap-pip-status');
+    const confirmWrap = document.getElementById('ap-outside-confirm-wrap');
+    if (!statusEl || isNaN(lat) || isNaN(lng)) return;
+
+    const bound = state.boundaries.find(b => b.kodeBlok === kodeBlok);
+    if (!bound) {
+      statusEl.innerHTML = '<span class="text-[#647A6E]">Batas SHP untuk Blok ' + esc(kodeBlok) + ' belum diunggah.</span>';
+      if (confirmWrap) confirmWrap.classList.add('hidden');
+      return;
+    }
+    const inside = GVMapShp.isPointInGeoJson(lng, lat, bound.geoJson);
+    if (inside) {
+      statusEl.innerHTML = '<span class="text-emerald-700 font-bold">✓ Titik berada di dalam batas Blok ' + esc(kodeBlok) + '</span>';
+      if (confirmWrap) confirmWrap.classList.add('hidden');
+    } else {
+      const actual = GVMapShp.findContainingBlock(lat, lng, state.boundaries);
+      statusEl.innerHTML = '<span class="text-amber-700 font-bold">⚠️ Titik berada di LUAR batas Blok ' + esc(kodeBlok) + (actual ? ' (terdeteksi di Blok ' + esc(actual.kodeBlok) + ')' : '') + '</span>';
+      if (confirmWrap) confirmWrap.classList.remove('hidden');
+    }
+  }
+
+  function initFullLocationMap() {
+    fullMap = GVMapShp.createLeafletMap('full-location-map', [-1.239, 116.855], 15);
+    if (!fullMap) return;
+    const grp = GVMapShp.renderBlockPolygons(fullMap, state.boundaries);
+    if (grp && grp.getBounds().isValid()) fullMap.fitBounds(grp.getBounds().pad(0.15));
+  }
+
+  /* ==================== QR PROGRESSIVE RENDERER ==================== */
+  function renderQrGridCodes() {
+    if (typeof QRCode === 'undefined') return;
+    const cards = Array.from(document.querySelectorAll('#qr-print-grid .qr-label-card'));
+    let i = 0;
+    function renderBatch() {
+      const end = Math.min(i + 12, cards.length);
+      for (; i < end; i++) {
+        const card = cards[i];
+        const id = card.getAttribute('data-qr-id');
+        const box = card.querySelector('.qr-canvas-box');
+        if (!box) continue;
+        box.innerHTML = '';
+        const url = state.webAppUrl + (state.webAppUrl.includes('?') ? '&' : '?') + 'id=' + encodeURIComponent(id);
+        new QRCode(box, { text: url, width: 108, height: 108, correctLevel: QRCode.CorrectLevel.M });
+      }
+      if (i < cards.length) requestAnimationFrame(renderBatch);
+    }
+    renderBatch();
+  }
+
+  /* ==================== MAIN RENDER ==================== */
+  function render() {
+    let body = '';
+    if (state.view === 'login') body = renderLoginView();
+    else if (state.view === 'home') body = renderHomeView();
+    else if (state.view === 'plant') body = renderPlantView();
+    else if (state.view === 'add-plant') body = renderAddPlantView();
+    else if (state.view === 'print-qr') body = renderPrintQrView();
+    else if (state.view === 'monitoring') body = renderMonitoringView();
+    else if (state.view === 'sulam') body = renderSulamView();
+    else if (state.view === 'dashboard') body = renderDashboardView();
+    else if (state.view === 'map') body = renderMapView();
+    else if (state.view === 'admin') body = renderAdminView();
+
+    document.getElementById('app').innerHTML = state.view === 'login' ? body : renderAppShell(body);
+  }
+
+  /* ==================== EVENT HANDLERS (EXPOSED AS GVApp) ==================== */
+  window.GVApp = {
+    navigate,
+    openPlant,
+    closeModal,
+    showOfflineQueueModal,
+    syncOfflineQueue,
+    checkAddPlantPip,
+
+    quickFillLogin(u, p) {
+      document.getElementById('login-username').value = u;
+      document.getElementById('login-password').value = p;
+    },
+
+    loginFromPlant(plantId) {
+      state.pendingRedirectPlantId = plantId;
+      state.view = 'login';
+      render();
+    },
+
+    async handleLogin(e) {
+      e.preventDefault();
+      const btn = document.getElementById('login-submit-btn');
+      btn.disabled = true;
+      btn.textContent = 'Memproses...';
+      try {
+        const u = document.getElementById('login-username').value;
+        const p = document.getElementById('login-password').value;
+        const res = await GVApi.call('apiLogin', u, p);
+        if (!res.ok) {
+          toast(res.error || 'Login gagal.', 'error');
+          btn.disabled = false;
+          btn.textContent = 'Masuk ke Aplikasi';
+          return;
+        }
+        state.token = res.token;
+        state.user = res.user;
+        GVApi.setSession(res.token, res.user);
+        await loadBootstrap();
+        toast('Selamat datang, ' + res.user.namaLengkap + '!', 'success');
+        if (state.offlineQueue.length > 0 && navigator.onLine) {
+          syncOfflineQueue(true);
+        }
+        if (state.pendingRedirectPlantId) {
+          const target = state.pendingRedirectPlantId;
+          state.pendingRedirectPlantId = '';
+          openPlant(target);
+        } else {
+          navigate('home');
+        }
+      } catch (err) {
+        toast(err.message, 'error');
+        btn.disabled = false;
+        btn.textContent = 'Masuk ke Aplikasi';
+      }
+    },
+
+    async logout() {
+      try { await GVApi.call('apiLogout', state.token); } catch (e) {}
+      GVApi.clearSession();
+      state.token = '';
+      state.user = null;
+      state.view = 'login';
+      render();
+      toast('Anda telah logout.', 'info');
+    },
+
+    handleQuickSearch(e, inputId = 'quick-search-id') {
+      e.preventDefault();
+      const val = (document.getElementById(inputId) || {}).value;
+      if (val && val.trim()) openPlant(val.trim());
+    },
+
+    setPlantGenFilter(val) {
+      state.plantHistoryGenFilter = val;
+      render();
+    },
+
+    setAddPlantTab(tab) {
+      state.addPlantTab = tab;
+      render();
+      if (tab === 'satuan') setTimeout(initAddPlantMap, 120);
+    },
+
+    setDashboardTab(tab) { state.dashboardTab = tab; render(); },
+    setActionTab(tab) { state.actionTab = tab; render(); },
+
+    async filterPlantsByBlok(kodeBlok) {
+      navigate('print-qr', { kodeBlok });
+    },
+
+    async previewCompressedPhoto(input, imgId, hiddenId) {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      try {
+        const b64 = await GVMapShp.compressPhotoToBase64(file, 1024, 0.7);
+        document.getElementById(hiddenId).value = b64;
+        const img = document.getElementById(imgId);
+        img.src = b64;
+        img.classList.remove('hidden');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    },
+
+    async captureGpsForAddPlant() {
+      try {
+        toast('Mengambil koordinat GPS...', 'info');
+        const pos = await GVMapShp.getCurrentPosition();
+        setAddPlantMarker(pos.lat, pos.lng);
+        toast('GPS diperoleh (akurasi ±' + pos.accuracy + ' m)', 'success');
+      } catch (err) {
+        toast(err.message, 'warning');
+      }
+    },
+
+    async handleAddPlant(e) {
+      e.preventDefault();
+      const btn = document.getElementById('ap-submit-btn');
+      btn.disabled = true;
+      btn.textContent = 'Menyimpan...';
+      const payload = {
+        kodeBlok: document.getElementById('ap-blok').value,
+        kodeJenis: document.getElementById('ap-jenis').value,
+        tglTanam: document.getElementById('ap-tgl').value,
+        tinggiAwalCm: document.getElementById('ap-tinggi').value,
+        sumberBibit: document.getElementById('ap-sumber').value,
+        lat: document.getElementById('ap-lat').value,
+        lng: document.getElementById('ap-lng').value,
+        confirmOutsideBlock: (document.getElementById('ap-confirm-outside') || {}).checked || false,
+        fotoBase64: document.getElementById('ap-foto-b64').value,
+        catatan: document.getElementById('ap-catatan').value
+      };
+
+      if (!navigator.onLine) {
+        await GVApi.offline.enqueue('apiAddPlant', payload, 'Tambah Tanaman Blok ' + payload.kodeBlok);
+        await refreshOfflineQueue();
+        toast('Offline: Data tanaman disimpan di antrian kirim.', 'warning');
+        navigate('home');
+        return;
+      }
+
+      try {
+        const res = await GVApi.call('apiAddPlant', state.token, payload);
+        if (!res.ok && res.outsideBlock) {
+          toast(res.error, 'warning');
+          document.getElementById('ap-outside-confirm-wrap').classList.remove('hidden');
+          btn.disabled = false;
+          btn.textContent = 'Simpan & Buat QR Code';
+          return;
+        }
+        toast('Tanaman ' + res.idTanaman + ' berhasil ditambahkan!', 'success');
+        showCreatedQrModal(res.idTanaman, res.kodeBlok);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+      btn.disabled = false;
+      btn.textContent = 'Simpan & Buat QR Code';
+    },
+
+    async handleAddPlantsBatch(e) {
+      e.preventDefault();
+      const btn = document.getElementById('ab-submit-btn');
+      btn.disabled = true;
+      btn.textContent = 'Membuat titik...';
+      try {
+        const payload = {
+          kodeBlok: document.getElementById('ab-blok').value,
+          kodeJenis: document.getElementById('ab-jenis').value,
+          tglTanam: document.getElementById('ab-tgl').value,
+          jumlah: document.getElementById('ab-jumlah').value,
+          tinggiAwalCm: document.getElementById('ab-tinggi').value,
+          sumberBibit: document.getElementById('ab-sumber').value
+        };
+        const res = await GVApi.call('apiAddPlantsBatch', state.token, payload);
+        toast(res.count + ' titik (' + res.startId + ' s/d ' + res.endId + ') berhasil dibuat!', 'success');
+        navigate('print-qr', { kodeBlok: res.kodeBlok, selectIds: res.ids });
+      } catch (err) {
+        toast(err.message, 'error');
+        btn.disabled = false;
+        btn.textContent = 'Buat Titik Massal & Siapkan QR';
+      }
+    },
+
+    showCompletePlantModal() {
+      const p = state.plantDetail.plant;
+      openModal(`
+        <h3 class="text-lg font-extrabold text-[#11221A] mb-3">Lengkapi Data ${esc(p.idTanaman)}</h3>
+        <form onsubmit="GVApp.handleCompletePlant(event)" class="space-y-3">
+          <div class="grid grid-cols-2 gap-2">
+            <input id="cp-lat" type="number" step="any" placeholder="Latitude" class="gv-input" />
+            <input id="cp-lng" type="number" step="any" placeholder="Longitude" class="gv-input" />
+          </div>
+          <button type="button" onclick="GVMapShp.getCurrentPosition().then(pos=>{document.getElementById('cp-lat').value=pos.lat;document.getElementById('cp-lng').value=pos.lng;}).catch(e=>alert(e.message))" class="gv-btn-soft w-full !min-h-[40px] !text-xs">📍 Ambil GPS Otomatis</button>
+          <input id="cp-tinggi" type="number" value="${p.tinggiAwalCm || 40}" placeholder="Tinggi Awal (cm)" class="gv-input" />
+          <input type="file" accept="image/*" capture="environment" onchange="GVApp.previewCompressedPhoto(this,'cp-prev','cp-b64')" class="gv-input !py-2" />
+          <input id="cp-b64" type="hidden" />
+          <img id="cp-prev" class="hidden h-24 rounded-xl object-cover" />
+          <div class="flex gap-2 pt-2">
+            <button type="submit" class="gv-btn-primary flex-1">Simpan</button>
+            <button type="button" onclick="GVApp.closeModal()" class="gv-btn-soft">Batal</button>
+          </div>
+        </form>
+      `);
+    },
+
+    async handleCompletePlant(e) {
+      e.preventDefault();
+      try {
+        const p = state.plantDetail.plant;
+        await GVApi.call('apiCompletePlantData', state.token, {
+          idTanaman: p.idTanaman,
+          lat: document.getElementById('cp-lat').value,
+          lng: document.getElementById('cp-lng').value,
+          tinggiAwalCm: document.getElementById('cp-tinggi').value,
+          fotoBase64: document.getElementById('cp-b64').value
+        });
+        closeModal();
+        toast('Data titik tanam dilengkapi!', 'success');
+        openPlant(p.idTanaman);
+      } catch (err) { toast(err.message, 'error'); }
+    },
+
+    openMonitoringForm() { state.view = 'monitoring'; render(); },
+    openSulamForm() { state.view = 'sulam'; render(); },
+
+    async handleMonitoringSubmit(e, confirmDuplicate = false) {
+      if (e) e.preventDefault();
+      const btn = document.getElementById('mon-submit-btn');
+      if (btn) { btn.disabled = true; btn.textContent = 'Menyimpan...'; }
+      const p = state.plantDetail.plant;
+      const status = (document.querySelector('input[name="mon-status"]:checked') || {}).value || 'Hidup';
+      const payload = {
+        idMonitoring: document.getElementById('mon-uuid').value,
+        idTanaman: p.idTanaman,
+        tglMonitoring: document.getElementById('mon-tgl').value,
+        status: status,
+        tinggiCm: document.getElementById('mon-tinggi').value,
+        diameterMm: document.getElementById('mon-diameter').value,
+        kondisiDaun: document.getElementById('mon-daun').value,
+        fotoBase64: document.getElementById('mon-foto-b64').value,
+        catatan: document.getElementById('mon-catatan').value,
+        confirmDuplicate: confirmDuplicate
+      };
+
+      if (!navigator.onLine) {
+        await GVApi.offline.enqueue('apiAddMonitoring', payload, 'Monitoring ' + p.idTanaman + ' (' + status + ')');
+        await refreshOfflineQueue();
+        toast('Offline: Monitoring disimpan di antrian dan akan terkirim otomatis saat online.', 'warning');
+        openPlant(p.idTanaman);
+        return;
+      }
+
+      try {
+        const res = await GVApi.call('apiAddMonitoring', state.token, payload);
+        if (!res.ok && res.duplicateMonth) {
+          if (confirm(res.error)) {
+            return this.handleMonitoringSubmit(null, true);
+          }
+          if (btn) { btn.disabled = false; btn.textContent = 'Simpan Monitoring'; }
+          return;
+        }
+        toast(res.photoWarning || ('Monitoring ' + p.idTanaman + ' tersimpan!'), res.photoWarning ? 'warning' : 'success');
+        if (res.offerSulam) {
+          openModal(`
+            <div class="text-center space-y-4">
+              <div class="text-4xl">🍂</div>
+              <h3 class="text-lg font-extrabold text-[#11221A]">Tanaman Berstatus Mati</h3>
+              <p class="text-sm text-[#647A6E]">Apakah Anda ingin langsung mencatat penyulaman tanaman pengganti di titik <strong>${esc(p.idTanaman)}</strong>?</p>
+              <div class="flex gap-2">
+                <button onclick="GVApp.closeModal(); GVApp.openSulamForm();" class="gv-btn-primary flex-1">🌱 Ya, Sulam Sekarang</button>
+                <button onclick="GVApp.closeModal(); GVApp.openPlant('${esc(p.idTanaman)}');" class="gv-btn-soft">Nanti</button>
+              </div>
+            </div>
+          `);
+        } else {
+          openPlant(p.idTanaman);
+        }
+      } catch (err) {
+        toast(err.message, 'error');
+        if (btn) { btn.disabled = false; btn.textContent = 'Simpan Monitoring'; }
+      }
+    },
+
+    async handleSulamSubmit(e) {
+      e.preventDefault();
+      const btn = document.getElementById('sul-submit-btn');
+      btn.disabled = true; btn.textContent = 'Menyimpan...';
+      const p = state.plantDetail.plant;
+      const payload = {
+        idTanaman: p.idTanaman,
+        tglSulam: document.getElementById('sul-tgl').value,
+        kodeJenisBaru: document.getElementById('sul-jenis').value,
+        tinggiAwalCm: document.getElementById('sul-tinggi').value,
+        sumberBibit: document.getElementById('sul-sumber').value,
+        fotoBase64: document.getElementById('sul-foto-b64').value
+      };
+      try {
+        const res = await GVApi.call('apiAddPenyulaman', state.token, payload);
+        toast('Penyulaman berhasil! Generasi aktif kini Gen ' + res.generasiBaru + '.', 'success');
+        openPlant(p.idTanaman);
+      } catch (err) {
+        toast(err.message, 'error');
+        btn.disabled = false; btn.textContent = 'Simpan Penyulaman';
+      }
+    },
+
+    /* QR Printing Controls */
+    async applyQrFilter() {
+      const kb = (document.getElementById('qr-filter-blok') || {}).value || '';
+      const rs = (document.getElementById('qr-range-start') || {}).value || '';
+      const re = (document.getElementById('qr-range-end') || {}).value || '';
+      await loadPlantsList({ kodeBlok: kb, rangeStart: rs, rangeEnd: re });
+      render();
+      setTimeout(renderQrGridCodes, 120);
+    },
+    toggleQrSelect(id) {
+      const idx = state.qrSelectedIds.indexOf(id);
+      if (idx >= 0) state.qrSelectedIds.splice(idx, 1);
+      else state.qrSelectedIds.push(id);
+      render();
+      setTimeout(renderQrGridCodes, 80);
+    },
+    clearQrSelection() { state.qrSelectedIds = []; render(); setTimeout(renderQrGridCodes, 80); },
+    setQrCols(val) { state.qrCols = parseInt(val, 10) || 3; render(); setTimeout(renderQrGridCodes, 80); },
+
+    /* Full Map GPS */
+    async locateUserOnFullMap() {
+      try {
+        const pos = await GVMapShp.getCurrentPosition();
+        if (fullMap) {
+          if (fullUserMarker) fullMap.removeLayer(fullUserMarker);
+          if (fullUserCircle) fullMap.removeLayer(fullUserCircle);
+          fullUserMarker = L.circleMarker([pos.lat, pos.lng], { radius: 8, fillColor: '#154D34', color: '#FFFFFF', weight: 3, fillOpacity: 1 }).addTo(fullMap);
+          fullUserCircle = L.circle([pos.lat, pos.lng], { radius: pos.accuracy || 10, color: '#2FA36B', fillOpacity: 0.15 }).addTo(fullMap);
+          fullMap.setView([pos.lat, pos.lng], 17);
+        }
+        const blk = GVMapShp.findContainingBlock(pos.lat, pos.lng, state.boundaries);
+        const banner = document.getElementById('map-position-banner');
+        if (banner) {
+          banner.innerHTML = blk
+            ? `<span class="font-extrabold text-emerald-800">✓ Anda berada di dalam Blok ${esc(blk.kodeBlok)} (${esc(blk.namaBlok)})</span><span class="text-xs text-[#647A6E]">GPS: ${pos.lat}, ${pos.lng} (±${pos.accuracy}m)</span>`
+            : `<span class="font-bold text-amber-800">⚠️ Posisi Anda berada di luar batas poligon blok yang terdaftar</span><span class="text-xs text-[#647A6E]">GPS: ${pos.lat}, ${pos.lng} (±${pos.accuracy}m)</span>`;
+        }
+      } catch (err) {
+        toast(err.message, 'warning');
+      }
+    },
+
+    /* Admin Actions */
+    async setAdminTab(tab) {
+      state.adminTab = tab;
+      await loadAdminTabData();
+      render();
+    },
+    async handleAdminCreateUser(e) {
+      e.preventDefault();
+      try {
+        await GVApi.call('apiAdminCreateUser', state.token, {
+          username: document.getElementById('au-username').value,
+          namaLengkap: document.getElementById('au-nama').value,
+          password: document.getElementById('au-pass').value,
+          role: document.getElementById('au-role').value
+        });
+        toast('Akun baru berhasil dibuat.', 'success');
+        await loadAdminTabData();
+        render();
+      } catch (err) { toast(err.message, 'error'); }
+    },
+    async promptResetPassword(username) {
+      const np = prompt('Masukkan password baru untuk ' + username + ' (min. 6 karakter):');
+      if (!np) return;
+      try {
+        await GVApi.call('apiAdminResetPassword', state.token, username, np);
+        toast('Password ' + username + ' berhasil direset.', 'success');
+      } catch (err) { toast(err.message, 'error'); }
+    },
+    async toggleUserActive(username, aktif) {
+      try {
+        await GVApi.call('apiAdminToggleUser', state.token, username, aktif);
+        toast('Status akun ' + username + ' diperbarui.', 'success');
+        await loadAdminTabData();
+        render();
+      } catch (err) { toast(err.message, 'error'); }
+    },
+    async handleAdminSaveBlok(e) {
+      e.preventDefault();
+      try {
+        await GVApi.call('apiAdminSaveBlok', state.token, {
+          kodeBlok: document.getElementById('abk-kode').value,
+          namaBlok: document.getElementById('abk-nama').value,
+          luasHa: document.getElementById('abk-luas').value,
+          targetJumlahTitik: document.getElementById('abk-target').value,
+          keterangan: document.getElementById('abk-ket').value
+        });
+        toast('Master blok tersimpan.', 'success');
+        await loadBootstrap();
+        render();
+      } catch (err) { toast(err.message, 'error'); }
+    },
+    async handleAdminSaveJenis(e) {
+      e.preventDefault();
+      try {
+        await GVApi.call('apiAdminSaveJenis', state.token, {
+          kodeJenis: document.getElementById('aj-kode').value,
+          namaLokal: document.getElementById('aj-lokal').value,
+          namaLatin: document.getElementById('aj-latin').value,
+          keterangan: document.getElementById('aj-ket').value
+        });
+        toast('Master jenis tersimpan.', 'success');
+        await loadBootstrap();
+        render();
+      } catch (err) { toast(err.message, 'error'); }
+    },
+    async handleShpFileSelect(input) {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      try {
+        const proj = document.getElementById('shp-proj').value;
+        toast('Membaca file SHP...', 'info');
+        const parsed = await GVMapShp.parseShpZipFile(file, proj);
+        state.shpPreview = parsed;
+        state.shpZipFile = file;
+        render();
+        setTimeout(() => {
+          const map = GVMapShp.createLeafletMap('shp-preview-map', [-1.239, 116.855], 14);
+          if (map) {
+            const layer = L.geoJSON(parsed.geoJson, { style: { color: '#154D34', weight: 2, fillOpacity: 0.2 } }).addTo(map);
+            if (layer.getBounds().isValid()) map.fitBounds(layer.getBounds().pad(0.1));
+          }
+        }, 120);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    },
+    async handleSaveShpGeoJson() {
+      if (!state.shpPreview) return;
+      const attrCol = (document.getElementById('shp-attr-col') || {}).value;
+      const singleKode = (document.getElementById('shp-single-kode') || {}).value.trim().toUpperCase();
+      const grouped = {};
+
+      if (attrCol) {
+        state.shpPreview.geoJson.features.forEach(f => {
+          const k = String((f.properties || {})[attrCol] || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+          if (!k) return;
+          if (!grouped[k]) grouped[k] = [];
+          grouped[k].push(f);
+        });
+      } else {
+        if (!singleKode) return toast('Pilih kolom atribut Kode Blok atau isi Kode Blok manual.', 'warning');
+        grouped[singleKode] = state.shpPreview.geoJson.features;
+      }
+
+      const blocks = Object.keys(grouped).map(k => {
+        const fc = { type: 'FeatureCollection', features: grouped[k] };
+        const c = GVMapShp.computeCentroid(fc);
+        return { kodeBlok: k, geoJson: fc, pusatLat: c.lat, pusatLng: c.lng };
+      });
+      if (!blocks.length) return toast('Tidak ada kode blok valid ditemukan.', 'warning');
+
+      try {
+        const res = await GVApi.call('apiAdminSaveShpGeoJson', state.token, {
+          blocks,
+          zipFileName: state.shpZipFile ? state.shpZipFile.name : ''
+        });
+        toast('Batas SHP tersimpan untuk blok: ' + res.updatedBlocks.join(', '), 'success');
+        state.shpPreview = null;
+        await Promise.all([loadBootstrap(), loadBoundaries()]);
+        render();
+      } catch (err) { toast(err.message, 'error'); }
+    },
+    openEditPlantModal(id, kodeJenis, status) {
+      openModal(`
+        <h3 class="text-lg font-extrabold text-[#11221A] mb-3">Koreksi Data ${esc(id)}</h3>
+        <form onsubmit="GVApp.handleAdminUpdatePlant(event, '${esc(id)}')" class="space-y-3">
+          <div>
+            <label class="block text-xs font-bold text-[#4A6357] mb-1">Jenis</label>
+            <select id="ep-jenis" class="gv-input">
+              ${state.jenisList.map(j => `<option value="${esc(j.kodeJenis)}" ${j.kodeJenis === kodeJenis ? 'selected' : ''}>${esc(j.namaLokal)}</option>`).join('')}
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-[#4A6357] mb-1">Status Terakhir</label>
+            <select id="ep-status" class="gv-input">
+              ${['Hidup', 'Sakit', 'Mati'].map(s => `<option value="${s}" ${s === status ? 'selected' : ''}>${s}</option>`).join('')}
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-[#4A6357] mb-1">Catatan Koreksi</label>
+            <input id="ep-catatan" type="text" placeholder="Alasan / catatan koreksi" class="gv-input" />
+          </div>
+          <div class="flex gap-2 pt-2">
+            <button type="submit" class="gv-btn-primary flex-1">Simpan Koreksi</button>
+            <button type="button" onclick="GVApp.closeModal()" class="gv-btn-soft">Batal</button>
+          </div>
+        </form>
+      `);
+    },
+    async handleAdminUpdatePlant(e, id) {
+      e.preventDefault();
+      try {
+        await GVApi.call('apiAdminUpdatePlant', state.token, {
+          idTanaman: id,
+          kodeJenis: document.getElementById('ep-jenis').value,
+          statusTerakhir: document.getElementById('ep-status').value,
+          catatan: document.getElementById('ep-catatan').value
+        });
+        closeModal();
+        toast('Data ' + id + ' dikoreksi dan tercatat di Log Audit.', 'success');
+        await loadAdminTabData();
+        render();
+      } catch (err) { toast(err.message, 'error'); }
+    },
+    async confirmDeletePlant(id) {
+      const alasan = prompt('Masukkan alasan penghapusan ' + id + ' (wajib tercatat di Log Audit):');
+      if (alasan === null) return;
+      try {
+        await GVApi.call('apiAdminDeletePlant', state.token, id, alasan);
+        toast('Data ' + id + ' dihapus.', 'info');
+        await loadAdminTabData();
+        render();
+      } catch (err) { toast(err.message, 'error'); }
+    }
+  };
+
+  function showCreatedQrModal(id, kodeBlok) {
+    openModal(`
+      <div class="text-center space-y-4">
+        <div class="text-xs font-bold uppercase tracking-wider text-[#2FA36B]">Titik Tanam Tersimpan</div>
+        <h3 class="text-2xl font-extrabold text-[#11221A]">${esc(id)}</h3>
+        <div id="created-qr-box" class="w-44 h-44 mx-auto p-3 rounded-2xl bg-white border border-emerald-900/10 flex items-center justify-center"></div>
+        <div class="text-xs font-bold text-[#4A6357]">BLOK ${esc(kodeBlok)}</div>
+        <div class="grid grid-cols-2 gap-2.5 pt-2">
+          <button onclick="GVApp.closeModal(); GVApp.navigate('print-qr', {selectIds:['${esc(id)}']});" class="gv-btn-primary">🖨️ Cetak QR</button>
+          <button onclick="GVApp.closeModal(); GVApp.openPlant('${esc(id)}');" class="gv-btn-soft">Lihat Tanaman</button>
+        </div>
+      </div>
+    `);
+    setTimeout(() => {
+      const box = document.getElementById('created-qr-box');
+      if (box && typeof QRCode !== 'undefined') {
+        const url = state.webAppUrl + (state.webAppUrl.includes('?') ? '&' : '?') + 'id=' + encodeURIComponent(id);
+        new QRCode(box, { text: url, width: 148, height: 148, correctLevel: QRCode.CorrectLevel.M });
+      }
+    }, 60);
+  }
+
+  /* ==================== BOOTSTRAP ==================== */
+  window.addEventListener('online', () => { state.online = true; toast('Koneksi kembali online.', 'success'); syncOfflineQueue(true); render(); });
+  window.addEventListener('offline', () => { state.online = false; toast('Anda sedang offline. Input akan disimpan di antrian lokal.', 'warning'); render(); });
+
+  (async function init() {
+    try {
+      await refreshOfflineQueue();
+    } catch (e) {}
+
+    // Render login immediately if no active token and no QR plant ID (eliminates GAS cold-start blank screen)
+    if (!state.token && !state.initialPlantId) {
+      state.view = 'login';
+      render();
+      loadBootstrap();
+      return;
+    }
+
+    await loadBootstrap();
+
+    if (state.initialPlantId) {
+      if (state.initialPlantId.startsWith('INVALID:')) {
+        state.plantDetail = { ok: false, error: 'Format ID pada URL QR tidak valid.' };
+        state.view = 'plant';
+        render();
+      } else {
+        openPlant(state.initialPlantId);
+      }
+      return;
+    }
+
+    if (state.user) {
+      navigate('home');
+    } else {
+      state.view = 'login';
+      render();
+    }
+  })();
+})();
+</script>
