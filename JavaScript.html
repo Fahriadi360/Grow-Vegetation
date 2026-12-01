@@ -477,6 +477,19 @@
       saveDemoDb(db);
       return { ok: true };
     }
+    if (fnName === 'apiAdminDeleteBlok') {
+      const [, kodeBlok] = args;
+      const kode = String(kodeBlok || '').toUpperCase();
+      const refCount = db.plants.filter(p => p.kodeBlok === kode).length;
+      if (refCount > 0) throw new Error('Blok ' + kode + ' tidak dapat dihapus karena masih digunakan oleh ' + refCount + ' titik tanaman.');
+      const target = db.bloks.find(b => b.kodeBlok === kode);
+      if (!target) throw new Error('Blok ' + kode + ' tidak ditemukan.');
+      db.bloks = db.bloks.filter(b => b.kodeBlok !== kode);
+      delete db.boundaries[kode];
+      db.auditLogs.unshift({ waktu: new Date().toISOString(), username: sessionUser.username, aksi: 'DELETE_BLOK', target: kode, detail: 'Hapus master blok: ' + target.namaBlok });
+      saveDemoDb(db);
+      return { ok: true, kodeBlok: kode };
+    }
     if (fnName === 'apiAdminSaveJenis') {
       const [, p] = args;
       const kode = p.kodeJenis.toUpperCase();
@@ -486,6 +499,18 @@
       db.auditLogs.unshift({ waktu: new Date().toISOString(), username: sessionUser.username, aksi: 'SAVE_JENIS', target: kode, detail: p.namaLokal });
       saveDemoDb(db);
       return { ok: true };
+    }
+    if (fnName === 'apiAdminDeleteJenis') {
+      const [, kodeJenis] = args;
+      const kode = String(kodeJenis || '').toUpperCase();
+      const refCount = db.plants.filter(p => p.kodeJenis === kode).length;
+      if (refCount > 0) throw new Error('Jenis ' + kode + ' tidak dapat dihapus karena masih digunakan oleh ' + refCount + ' titik tanaman.');
+      const target = db.jenisList.find(j => j.kodeJenis === kode);
+      if (!target) throw new Error('Jenis ' + kode + ' tidak ditemukan.');
+      db.jenisList = db.jenisList.filter(j => j.kodeJenis !== kode);
+      db.auditLogs.unshift({ waktu: new Date().toISOString(), username: sessionUser.username, aksi: 'DELETE_JENIS', target: kode, detail: 'Hapus master jenis: ' + target.namaLokal });
+      saveDemoDb(db);
+      return { ok: true, kodeJenis: kode };
     }
     if (fnName === 'apiAdminSaveShpGeoJson') {
       const [, p] = args;
@@ -969,7 +994,8 @@ window.addEventListener('error', function(e) {
       dead: '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',
       calendar: '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
       clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
-      'arrow-up-right': '<path d="M7 7h10v10"/><path d="M7 17 17 7"/>'
+      'arrow-up-right': '<path d="M7 7h10v10"/><path d="M7 17 17 7"/>',
+      trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>'
     };
     return `<span class="gv-icon ${extraClass}"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">${paths[name] || paths.home}</svg></span>`;
   }
@@ -2415,7 +2441,7 @@ window.addEventListener('error', function(e) {
           <table class="w-full text-left text-xs sm:text-sm">
             <thead>
               <tr class="text-[#647A6E] border-b border-emerald-900/10">
-                <th class="py-2">Kode</th><th class="py-2">Nama Blok</th><th class="py-2">Luas</th><th class="py-2">Target</th><th class="py-2">SHP/GeoJSON</th>
+                <th class="py-2">Kode</th><th class="py-2">Nama Blok</th><th class="py-2">Luas</th><th class="py-2">Target</th><th class="py-2">SHP/GeoJSON</th><th class="py-2 text-right">Aksi</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-emerald-900/6">
@@ -2426,6 +2452,11 @@ window.addEventListener('error', function(e) {
                   <td class="py-3">${b.luasHa} Ha</td>
                   <td class="py-3">${b.targetJumlahTitik}</td>
                   <td class="py-3">${b.geoJsonFileId ? '<span class="px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">✓ Tersedia</span>' : '<span class="text-[#7B9488]">Belum</span>'}</td>
+                  <td class="py-3 text-right">
+                    <button type="button" onclick="GVApp.confirmDeleteBlok('${esc(b.kodeBlok)}')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold transition" title="Hapus Blok">
+                      ${gvIcon('trash', 13)} Hapus
+                    </button>
+                  </td>
                 </tr>`).join('')}
             </tbody>
           </table>
@@ -2449,7 +2480,7 @@ window.addEventListener('error', function(e) {
           <table class="w-full text-left text-xs sm:text-sm">
             <thead>
               <tr class="text-[#647A6E] border-b border-emerald-900/10">
-                <th class="py-2">Kode</th><th class="py-2">Nama Lokal</th><th class="py-2">Nama Latin</th><th class="py-2">Keterangan</th>
+                <th class="py-2">Kode</th><th class="py-2">Nama Lokal</th><th class="py-2">Nama Latin</th><th class="py-2">Keterangan</th><th class="py-2 text-right">Aksi</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-emerald-900/6">
@@ -2459,6 +2490,11 @@ window.addEventListener('error', function(e) {
                   <td class="py-3 font-bold">${esc(j.namaLokal)}</td>
                   <td class="py-3 italic text-[#4A6357]">${esc(j.namaLatin)}</td>
                   <td class="py-3 text-[#647A6E]">${esc(j.keterangan)}</td>
+                  <td class="py-3 text-right">
+                    <button type="button" onclick="GVApp.confirmDeleteJenis('${esc(j.kodeJenis)}')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold transition" title="Hapus Jenis">
+                      ${gvIcon('trash', 13)} Hapus
+                    </button>
+                  </td>
                 </tr>`).join('')}
             </tbody>
           </table>
@@ -3031,6 +3067,17 @@ window.addEventListener('error', function(e) {
         render();
       } catch (err) { toast(err.message, 'error'); }
     },
+    async confirmDeleteBlok(kodeBlok) {
+      const blk = state.bloks.find(b => b.kodeBlok === kodeBlok);
+      const label = blk ? (kodeBlok + ' — ' + blk.namaBlok) : kodeBlok;
+      if (!confirm('Hapus master blok "' + label + '"? Aksi ini tercatat di Log Audit.')) return;
+      try {
+        await GVApi.call('apiAdminDeleteBlok', state.token, kodeBlok);
+        toast('Master blok ' + kodeBlok + ' berhasil dihapus.', 'info');
+        await Promise.all([loadBootstrap(), loadBoundaries()]);
+        render();
+      } catch (err) { toast(err.message, 'error'); }
+    },
     async handleAdminSaveJenis(e) {
       e.preventDefault();
       try {
@@ -3041,6 +3088,17 @@ window.addEventListener('error', function(e) {
           keterangan: document.getElementById('aj-ket').value
         });
         toast('Master jenis tersimpan.', 'success');
+        await loadBootstrap();
+        render();
+      } catch (err) { toast(err.message, 'error'); }
+    },
+    async confirmDeleteJenis(kodeJenis) {
+      const jns = state.jenisList.find(j => j.kodeJenis === kodeJenis);
+      const label = jns ? (kodeJenis + ' — ' + jns.namaLokal) : kodeJenis;
+      if (!confirm('Hapus master jenis "' + label + '"? Aksi ini tercatat di Log Audit.')) return;
+      try {
+        await GVApi.call('apiAdminDeleteJenis', state.token, kodeJenis);
+        toast('Master jenis ' + kodeJenis + ' berhasil dihapus.', 'info');
         await loadBootstrap();
         render();
       } catch (err) { toast(err.message, 'error'); }
