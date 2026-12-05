@@ -25,12 +25,17 @@
        Kosongkan ('') untuk MODE DEMO (data contoh di browser).
        ============================================================ -->
   <script>
-    window.GV_API_URL = 'https://script.google.com/macros/s/AKfycbynAW3VHxXHBkBFZUZL5frFEW8NkYvm6PZpVOUmBel3g1tUNT2Sz6vfuqbmSVEoU0k/exec';
+    window.GV_API_URL = '';
     window.INITIAL_PLANT_ID = '';
     window.WEB_APP_URL = '';
+    try {
+      if (localStorage.getItem('gv_theme') === 'dark') {
+        document.documentElement.classList.add('dark');
+      }
+    } catch (e) {}
   </script>
 </head>
-<body style="margin:0;background:#F2F8F4;font-family:'Plus Jakarta Sans',system-ui,sans-serif;">
+<body style="margin:0;font-family:'Plus Jakarta Sans',system-ui,sans-serif;">
   <div id="app" class="min-h-screen">
     <div style="padding:48px 16px;text-align:center;color:#154D34;">
       <div style="width:64px;height:64px;margin:0 auto 12px;border-radius:20px;background:#E5F4EB;display:flex;align-items:center;justify-content:center;padding:12px;box-shadow:0 8px 24px -8px rgba(21,77,52,0.18);">

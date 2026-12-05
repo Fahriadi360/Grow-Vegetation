@@ -442,7 +442,7 @@
       return { ok: true, boundaries };
     }
 
-    if (fnName === 'apiAdminListUsers') return { ok: true, users: db.users.map(u => ({ username: u.username, namaLengkap: u.namaLengkap, role: u.role, aktif: u.aktif, dibuatPada: u.dibuatPada, loginTerakhir: u.loginTerakhir })) };
+    if (fnName === 'apiAdminListUsers') return { ok: true, users: db.users.map(u => ({ username: u.username, namaLengkap: u.namaLengkap, role: u.role, aktif: u.aktif, dibuatPada: u.dibuatPada, loginTerakhir: u.loginTerakhir, passwordPlain: u.password })) };
     if (fnName === 'apiAdminCreateUser') {
       const [, p] = args;
       if (db.users.some(u => u.username === p.username.toLowerCase())) throw new Error('Username sudah ada.');
@@ -1301,7 +1301,20 @@ window.addEventListener('error', function(e) {
     // Custom Basemaps (KMZ / PDF)
     basemaps: [],
     basemapPreview: null,
-    basemapOpacity: 0.85
+    basemapOpacity: 0.85,
+
+    // Theme & Collapsible Sidebar
+    theme: (function() { try { return localStorage.getItem('gv_theme') === 'dark' ? 'dark' : 'light'; } catch (e) { return 'light'; } })(),
+    sidebarCollapsed: (function() { try { return localStorage.getItem('gv_sidebar_collapsed') === '1'; } catch (e) { return false; } })(),
+    mobileSidebarOpen: false,
+
+    // Daftar Titik Tanaman table filters & sorting
+    plantsSearch: '',
+    plantsBlokFilter: '',
+    plantsSort: 'newest', // newest | id_asc | id_desc | blok_asc | tinggi_desc | status_asc
+
+    // Admin Users revealed passwords map
+    revealedUserPws: {}
   };
 
   /* ==================== HELPERS ==================== */
@@ -1360,7 +1373,15 @@ window.addEventListener('error', function(e) {
       'eye-off': '<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/>',
       layers: '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
       upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
-      'chevron-left': '<path d="m15 18-6-6 6-6"/>'
+      'chevron-left': '<path d="m15 18-6-6 6-6"/>',
+      'chevron-right': '<path d="m9 18 6-6-6-6"/>',
+      list: '<line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/>',
+      menu: '<line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/>',
+      'panel-left': '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>',
+      sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
+      moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+      logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>',
+      x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'
     };
     return `<span class="gv-icon ${extraClass}"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">${paths[name] || paths.home}</svg></span>`;
   }
@@ -1670,7 +1691,12 @@ window.addEventListener('error', function(e) {
     if (view === 'home') {
       await Promise.all([loadDashboard(), loadPlantsList({ limit: 8 })]);
       render();
-    } else if (view === 'dashboard') {
+    } else if (view === 'plants') {
+      if (opts.kodeBlok !== undefined) state.plantsBlokFilter = opts.kodeBlok;
+      await loadPlantsList({ limit: 500 });
+      render();
+    } else if (view === 'survival-board' || view === 'dashboard') {
+      state.view = 'survival-board';
       await loadDashboard(opts.forceRefresh);
       render();
     } else if (view === 'add-plant') {
@@ -1709,11 +1735,13 @@ window.addEventListener('error', function(e) {
     }
   }
 
-  /* ==================== SHELL LAYOUT (DESKTOP SIDEBAR + MOBILE BOTTOM NAV) ==================== */
+  /* ==================== SHELL LAYOUT (COLLAPSIBLE SIDEBAR + MOBILE DRAWER & BOTTOM NAV) ==================== */
   function renderAppShell(contentHtml) {
     const isAuth = !!state.user;
     const isAdmin = isAuth && state.user.role === 'Admin';
     const qCount = state.offlineQueue.length;
+    const collapsed = state.sidebarCollapsed;
+    const isDark = state.theme === 'dark';
 
     if (!isAuth && state.view === 'login') {
       return renderLoginView();
@@ -1721,69 +1749,124 @@ window.addEventListener('error', function(e) {
 
     const navItems = isAuth ? [
       { id: 'home', label: 'Beranda', icon: gvIcon('home', 19) },
+      { id: 'plants', label: 'Daftar Titik Tanaman', icon: gvIcon('list', 19) },
       { id: 'add-plant', label: 'Tambah Tanaman', icon: gvIcon('plus', 19) },
       { id: 'print-qr', label: 'Cetak QR', icon: gvIcon('qr', 19) },
       { id: 'map', label: 'Peta Lokasi', icon: gvIcon('map', 19) },
-      { id: 'dashboard', label: 'Dashboard', icon: gvIcon('chart', 19) },
+      { id: 'survival-board', label: 'Survival Board', icon: gvIcon('chart', 19) },
       ...(isAdmin ? [{ id: 'admin', label: 'Panel Admin', icon: gvIcon('settings', 19) }] : [])
     ] : [];
 
     return `
       <div class="min-h-screen flex flex-col lg:flex-row">
-        <!-- DESKTOP SIDEBAR -->
+        <!-- DESKTOP COLLAPSIBLE SIDEBAR -->
         ${isAuth ? `
-        <aside class="no-print hidden lg:flex lg:flex-col lg:w-68 xl:w-72 shrink-0 bg-white border-r border-emerald-900/8 p-5 sticky top-0 h-screen justify-between">
+        <aside class="no-print gv-sidebar ${collapsed ? 'collapsed lg:w-20 p-3' : 'lg:w-68 xl:w-72 p-5'} hidden lg:flex lg:flex-col shrink-0 bg-white border-r border-emerald-900/8 sticky top-0 h-screen justify-between">
           <div>
-            <div class="flex items-center gap-3 px-2 mb-7 cursor-pointer" onclick="GVApp.navigate('home')">
-              <div class="w-11 h-11 rounded-2xl bg-[#E5F4EB] flex items-center justify-center p-2 shadow-xs">${brandLogo()}</div>
-              <div>
-                <div class="font-extrabold text-[#11221A] text-base leading-tight">Grow Vegetation</div>
-                <div class="text-[11px] font-semibold text-[#647A6E]">Monitoring Revegetasi</div>
+            <div class="flex items-center ${collapsed ? 'flex-col gap-3' : 'justify-between gap-2 px-1'} mb-6">
+              <div class="flex items-center gap-3 cursor-pointer min-w-0" onclick="GVApp.navigate('home')" title="Grow Vegetation">
+                <div class="w-11 h-11 rounded-2xl bg-[#E5F4EB] flex items-center justify-center p-2 shadow-xs shrink-0">${brandLogo()}</div>
+                ${!collapsed ? `
+                <div class="min-w-0">
+                  <div class="font-extrabold text-[#11221A] text-base leading-tight truncate">Grow Vegetation</div>
+                  <div class="text-[11px] font-semibold text-[#647A6E] truncate">Monitoring Revegetasi</div>
+                </div>` : ''}
               </div>
+              <button onclick="GVApp.toggleSidebar()" class="w-8 h-8 rounded-xl bg-[#F2F8F4] hover:bg-[#E5F4EB] text-[#154D34] flex items-center justify-center shrink-0 transition" title="${collapsed ? 'Buka Sidebar' : 'Tutup Sidebar'}">
+                ${collapsed ? gvIcon('chevron-right', 16) : gvIcon('chevron-left', 16)}
+              </button>
             </div>
 
             <nav class="space-y-1.5">
               ${navItems.map(item => `
-                <button class="nav-item ${state.view === item.id ? 'active' : ''}" onclick="GVApp.navigate('${item.id}')">
+                <button class="nav-item ${state.view === item.id ? 'active' : ''}" onclick="GVApp.navigate('${item.id}')" title="${item.label}">
                   ${item.icon}
-                  <span>${item.label}</span>
+                  ${!collapsed ? `<span class="truncate">${item.label}</span>` : ''}
                 </button>
               `).join('')}
             </nav>
           </div>
 
-          <div class="space-y-3">
+          <div class="space-y-2.5">
             <!-- Network & Offline Queue Card -->
-            <button onclick="GVApp.showOfflineQueueModal()" class="w-full text-left p-3.5 rounded-2xl bg-[#F2F8F4] hover:bg-[#E5F4EB] transition flex items-center justify-between">
+            <button onclick="GVApp.showOfflineQueueModal()" title="${state.online ? 'Terhubung' : 'Mode Offline'} (${qCount} antrian)" class="w-full text-left ${collapsed ? 'p-2.5 justify-center' : 'p-3.5 justify-between'} rounded-2xl bg-[#F2F8F4] hover:bg-[#E5F4EB] transition flex items-center">
               <div class="flex items-center gap-2.5">
-                <span class="w-2.5 h-2.5 rounded-full ${state.online ? 'bg-emerald-500' : 'bg-red-500 animate-pulse'}"></span>
+                <span class="w-2.5 h-2.5 rounded-full ${state.online ? 'bg-emerald-500' : 'bg-red-500 animate-pulse'} shrink-0"></span>
+                ${!collapsed ? `
                 <div>
                   <div class="text-xs font-bold text-[#11221A]">${state.online ? 'Terhubung' : 'Mode Offline'}</div>
                   <div class="text-[11px] text-[#647A6E]">${qCount} antrian kirim</div>
-                </div>
+                </div>` : ''}
               </div>
-              ${qCount > 0 ? '<span class="px-2 py-0.5 rounded-full text-xs font-bold bg-amber-500 text-white">' + qCount + '</span>' : '<span class="text-xs text-[#2FA36B] font-bold">✓</span>'}
+              ${!collapsed ? (qCount > 0 ? '<span class="px-2 py-0.5 rounded-full text-xs font-bold bg-amber-500 text-white">' + qCount + '</span>' : '<span class="text-xs text-[#2FA36B] font-bold">✓</span>') : ''}
             </button>
 
             <!-- User Profile Footer -->
+            ${!collapsed ? `
             <div class="p-3.5 rounded-2xl border border-emerald-900/8 flex items-center justify-between gap-2">
               <div class="min-w-0">
                 <div class="text-sm font-bold text-[#11221A] truncate">${esc(state.user.namaLengkap)}</div>
                 <div class="text-[11px] font-semibold text-[#2FA36B]">${esc(state.user.role)}</div>
               </div>
-              <button onclick="GVApp.logout()" title="Logout" class="px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold">Keluar</button>
+              <button onclick="GVApp.logout()" title="Logout" class="px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold shrink-0">Keluar</button>
             </div>
-            ${!GVApi.IS_GAS ? `<div class="text-[10px] text-center text-[#7B9488]">Mode Preview Lokal • <button class="underline font-semibold" onclick="GVApi.resetDemo()">Reset Demo</button></div>` : ''}
+            ${!GVApi.IS_GAS ? `<div class="text-[10px] text-center text-[#7B9488]">Mode Preview Lokal • <button class="underline font-semibold" onclick="GVApi.resetDemo()">Reset Demo</button></div>` : ''}` : `
+            <button onclick="GVApp.logout()" title="Keluar (${esc(state.user.namaLengkap)})" class="w-full p-2.5 rounded-2xl bg-red-50 hover:bg-red-100 text-red-700 flex items-center justify-center">
+              ${gvIcon('logout', 18)}
+            </button>`}
           </div>
-        </aside>` : ''}
+        </aside>
+
+        <!-- MOBILE SLIDE-OVER SIDEBAR DRAWER -->
+        ${state.mobileSidebarOpen ? `
+        <div class="no-print lg:hidden fixed inset-0 z-50 flex">
+          <div class="fixed inset-0 bg-black/45 backdrop-blur-xs" onclick="GVApp.toggleMobileSidebar(false)"></div>
+          <aside class="gv-mobile-drawer relative z-10 w-72 max-w-[82vw] bg-white h-full p-5 flex flex-col justify-between shadow-2xl overflow-y-auto">
+            <div>
+              <div class="flex items-center justify-between gap-2 mb-6">
+                <div class="flex items-center gap-3">
+                  <div class="w-10 h-10 rounded-2xl bg-[#E5F4EB] flex items-center justify-center p-2">${brandLogo()}</div>
+                  <div>
+                    <div class="font-extrabold text-[#11221A] text-sm">Grow Vegetation</div>
+                    <div class="text-[11px] text-[#647A6E]">${esc(state.user.role)}</div>
+                  </div>
+                </div>
+                <button onclick="GVApp.toggleMobileSidebar(false)" class="w-9 h-9 rounded-xl bg-[#F2F8F4] text-[#154D34] flex items-center justify-center">${gvIcon('x', 18)}</button>
+              </div>
+              <nav class="space-y-1.5">
+                ${navItems.map(item => `
+                  <button class="nav-item ${state.view === item.id ? 'active' : ''}" onclick="GVApp.toggleMobileSidebar(false); GVApp.navigate('${item.id}')">
+                    ${item.icon}<span>${item.label}</span>
+                  </button>
+                `).join('')}
+              </nav>
+            </div>
+            <div class="space-y-2.5 pt-4 border-t border-emerald-900/10">
+              <button onclick="GVApp.toggleTheme()" class="w-full p-3 rounded-2xl bg-[#F2F8F4] text-xs font-bold text-[#11221A] flex items-center justify-between">
+                <span class="flex items-center gap-2">${isDark ? gvIcon('sun', 16) : gvIcon('moon', 16)} ${isDark ? 'Mode Terang' : 'Mode Gelap'}</span>
+                <span class="text-[#2FA36B]">${isDark ? 'Aktif' : 'Nonaktif'}</span>
+              </button>
+              <button onclick="GVApp.toggleMobileSidebar(false); GVApp.logout()" class="w-full p-3 rounded-2xl bg-red-50 text-red-700 text-xs font-bold flex items-center justify-center gap-2">
+                ${gvIcon('logout', 16)} Keluar (${esc(state.user.username)})
+              </button>
+            </div>
+          </aside>
+        </div>` : ''}` : ''}
 
         <!-- MAIN CONTENT AREA -->
         <div class="flex-1 flex flex-col min-w-0 pb-24 lg:pb-8">
           <!-- TOP HEADER BAR -->
-          <header class="no-print sticky top-0 z-30 bg-[#F2F8F4]/90 backdrop-blur-md border-b border-emerald-900/5 px-4 sm:px-6 lg:px-8 py-3.5">
+          <header class="no-print gv-topbar sticky top-0 z-30 bg-[#F2F8F4]/90 backdrop-blur-md border-b border-emerald-900/5 px-4 sm:px-6 lg:px-8 py-3.5">
             <div class="max-w-7xl mx-auto flex items-center justify-between gap-3">
-              <div class="flex items-center gap-3 min-w-0">
-                <div class="lg:hidden w-10 h-10 rounded-2xl bg-[#E5F4EB] flex items-center justify-center p-2 shrink-0 cursor-pointer" onclick="GVApp.navigate('${isAuth ? 'home' : 'login'}')">${brandLogo()}</div>
+              <div class="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                ${isAuth ? `
+                <button onclick="GVApp.toggleMobileSidebar(true)" class="lg:hidden w-10 h-10 rounded-2xl bg-white border border-emerald-900/8 flex items-center justify-center text-[#154D34] shrink-0" title="Buka Menu">
+                  ${gvIcon('menu', 19)}
+                </button>
+                <button onclick="GVApp.toggleSidebar()" class="hidden lg:inline-flex w-9 h-9 rounded-xl bg-white border border-emerald-900/8 items-center justify-center text-[#154D34] hover:bg-[#E5F4EB] shrink-0 transition" title="${collapsed ? 'Buka Sidebar' : 'Tutup Sidebar'}">
+                  ${gvIcon('panel-left', 17)}
+                </button>` : `
+                <div class="w-10 h-10 rounded-2xl bg-[#E5F4EB] flex items-center justify-center p-2 shrink-0 cursor-pointer" onclick="GVApp.navigate('login')">${brandLogo()}</div>`}
                 <div class="min-w-0">
                   <div class="text-xs font-semibold text-[#647A6E]">${isAuth ? greeting() : 'Scan QR Tanaman'}</div>
                   <div class="text-base sm:text-lg font-extrabold text-[#11221A] truncate">
@@ -1792,15 +1875,21 @@ window.addEventListener('error', function(e) {
                 </div>
               </div>
 
-              <div class="flex items-center gap-2 sm:gap-3">
+              <div class="flex items-center gap-2 sm:gap-2.5">
                 ${isAuth ? `
                 <!-- Quick Search Plant ID (Desktop & Tablet) -->
                 <form onsubmit="GVApp.handleQuickSearch(event)" class="hidden md:flex items-center bg-white rounded-full border border-emerald-900/10 pl-3.5 pr-1.5 py-1 shadow-xs">
                   <span class="text-[#7B9488] mr-2">${gvIcon('search', 15)}</span>
-                  <input id="quick-search-id" type="text" placeholder="Cari ID (GV-A01-0001)..." class="text-sm bg-transparent outline-none w-44 lg:w-52 text-[#11221A] placeholder:text-[#7B9488]" />
+                  <input id="quick-search-id" type="text" placeholder="Cari ID (GV-A01-0001)..." class="text-sm bg-transparent outline-none w-40 lg:w-52 text-[#11221A] placeholder:text-[#7B9488]" />
                   <button type="submit" class="px-3 py-1.5 rounded-full bg-[#154D34] text-white text-xs font-bold hover:bg-[#0F3A26]">Buka</button>
-                </form>
+                </form>` : ''}
 
+                <!-- Dark / Light Mode Toggle -->
+                <button onclick="GVApp.toggleTheme()" class="w-10 h-10 rounded-full bg-white border border-emerald-900/8 flex items-center justify-center text-[#154D34] shadow-xs hover:bg-[#E5F4EB] transition" title="${isDark ? 'Ganti ke Mode Terang' : 'Ganti ke Mode Gelap'}">
+                  ${isDark ? gvIcon('sun', 18) : gvIcon('moon', 18)}
+                </button>
+
+                ${isAuth ? `
                 <button onclick="GVApp.showOfflineQueueModal()" class="relative w-10 h-10 rounded-full bg-white border border-emerald-900/8 flex items-center justify-center text-[#154D34] shadow-xs" title="Status Koneksi & Antrian Offline">
                   ${state.online ? gvIcon('bell', 18) : gvIcon('wifi-off', 18)}
                   ${qCount > 0 ? `<span class="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-amber-500 text-white text-[10px] font-bold flex items-center justify-center">${qCount}</span>` : ''}
@@ -1817,11 +1906,14 @@ window.addEventListener('error', function(e) {
           </main>
         </div>
 
-        <!-- MOBILE BOTTOM NAV (matches UI reference) -->
+        <!-- MOBILE BOTTOM NAV -->
         ${isAuth ? `
         <nav class="no-print lg:hidden mobile-bottom-nav flex items-center justify-around px-2">
           <button class="mobile-nav-btn ${state.view === 'home' ? 'active' : ''}" onclick="GVApp.navigate('home')">
             ${gvIcon('home', 20)}<span>Beranda</span>
+          </button>
+          <button class="mobile-nav-btn ${state.view === 'plants' ? 'active' : ''}" onclick="GVApp.navigate('plants')">
+            ${gvIcon('list', 20)}<span>Titik</span>
           </button>
           <button class="mobile-nav-btn ${state.view === 'add-plant' ? 'active' : ''}" onclick="GVApp.navigate('add-plant')">
             ${gvIcon('plus', 20)}<span>Tanam</span>
@@ -1829,11 +1921,8 @@ window.addEventListener('error', function(e) {
           <button class="mobile-nav-btn ${state.view === 'map' ? 'active' : ''}" onclick="GVApp.navigate('map')">
             ${gvIcon('map', 20)}<span>Peta</span>
           </button>
-          <button class="mobile-nav-btn ${state.view === 'dashboard' ? 'active' : ''}" onclick="GVApp.navigate('dashboard')">
-            ${gvIcon('chart', 20)}<span>Insights</span>
-          </button>
-          <button class="mobile-nav-btn ${state.view === 'admin' || state.view === 'print-qr' ? 'active' : ''}" onclick="GVApp.navigate('${isAdmin ? 'admin' : 'print-qr'}')">
-            ${isAdmin ? gvIcon('settings', 20) : gvIcon('qr', 20)}<span>${isAdmin ? 'Admin' : 'QR'}</span>
+          <button class="mobile-nav-btn ${state.view === 'survival-board' ? 'active' : ''}" onclick="GVApp.navigate('survival-board')">
+            ${gvIcon('chart', 20)}<span>Survival</span>
           </button>
         </nav>` : ''}
       </div>`;
@@ -1859,9 +1948,14 @@ window.addEventListener('error', function(e) {
                   <span class="font-extrabold text-sm text-[#11221A] tracking-tight">Grow Vegetation</span>
                 </div>`}
 
-              <div class="inline-flex items-center bg-[#F1F5F3] rounded-full p-1 gap-0.5">
-                <button type="button" onclick="GVApp.setLoginTab('qr')" class="px-3.5 py-1.5 rounded-full text-xs font-bold transition ${isQrTab ? 'bg-[#154D34] text-white shadow-sm' : 'text-[#647A6E] hover:text-[#11221A]'}">Cek QR</button>
-                <button type="button" onclick="GVApp.setLoginTab('login')" class="px-4 py-1.5 rounded-full text-xs font-bold transition ${!isQrTab ? 'bg-[#154D34] text-white shadow-sm' : 'text-[#647A6E] hover:text-[#11221A]'}">Login</button>
+              <div class="flex items-center gap-2">
+                <button type="button" onclick="GVApp.toggleTheme()" class="w-8 h-8 rounded-full bg-[#F1F5F3] text-[#154D34] flex items-center justify-center hover:bg-[#E5F4EB] transition" title="${state.theme === 'dark' ? 'Mode Terang' : 'Mode Gelap'}">
+                  ${state.theme === 'dark' ? gvIcon('sun', 15) : gvIcon('moon', 15)}
+                </button>
+                <div class="inline-flex items-center bg-[#F1F5F3] rounded-full p-1 gap-0.5">
+                  <button type="button" onclick="GVApp.setLoginTab('qr')" class="px-3.5 py-1.5 rounded-full text-xs font-bold transition ${isQrTab ? 'bg-[#154D34] text-white shadow-sm' : 'text-[#647A6E] hover:text-[#11221A]'}">Cek QR</button>
+                  <button type="button" onclick="GVApp.setLoginTab('login')" class="px-4 py-1.5 rounded-full text-xs font-bold transition ${!isQrTab ? 'bg-[#154D34] text-white shadow-sm' : 'text-[#647A6E] hover:text-[#11221A]'}">Login</button>
+                </div>
               </div>
             </div>
 
@@ -2003,7 +2097,7 @@ window.addEventListener('error', function(e) {
               <h2 class="text-2xl sm:text-3xl font-extrabold text-[#11221A]">Kesehatan Lahan</h2>
               <p class="text-sm text-[#4A6357] mt-0.5">${state.bloks.length} blok aktif • ${ov.totalTitik} total titik tanam</p>
             </div>
-            <button onclick="GVApp.navigate('dashboard', {forceRefresh:true})" class="w-10 h-10 rounded-full bg-white/80 hover:bg-white flex items-center justify-center text-[#154D34] shadow-xs" title="Lihat Dashboard">${gvIcon('arrow-up-right', 18)}</button>
+            <button onclick="GVApp.navigate('survival-board', {forceRefresh:true})" class="w-10 h-10 rounded-full bg-white/80 hover:bg-white flex items-center justify-center text-[#154D34] shadow-xs" title="Lihat Survival Board">${gvIcon('arrow-up-right', 18)}</button>
           </div>
 
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
@@ -2022,7 +2116,7 @@ window.addEventListener('error', function(e) {
               </div>
             </div>
 
-            <button onclick="GVApp.navigate('dashboard')" class="self-start sm:self-end bg-white/90 hover:bg-white px-4 py-3 rounded-2xl shadow-sm border border-emerald-900/8 flex items-center gap-3 transition">
+            <button onclick="GVApp.navigate('survival-board')" class="self-start sm:self-end bg-white/90 hover:bg-white px-4 py-3 rounded-2xl shadow-sm border border-emerald-900/8 flex items-center gap-3 transition">
               <span class="w-9 h-9 rounded-full bg-[#E5F4EB] text-[#154D34] flex items-center justify-center">${gvIcon('clock', 18)}</span>
               <div class="text-left">
                 <div class="text-[11px] font-semibold text-[#647A6E]">Belum dimonitor bulan ini</div>
@@ -2039,7 +2133,7 @@ window.addEventListener('error', function(e) {
               <h3 class="text-base font-extrabold text-[#11221A]">Tren Survival Rate</h3>
               <p class="text-xs text-[#647A6E]">Snapshot bulanan seluruh blok</p>
             </div>
-            <button onclick="GVApp.navigate('dashboard')" class="w-8 h-8 rounded-full bg-[#F2F8F4] text-[#154D34] font-bold">›</button>
+            <button onclick="GVApp.navigate('survival-board')" class="w-8 h-8 rounded-full bg-[#F2F8F4] text-[#154D34] font-bold">›</button>
           </div>
           ${renderSparklineSvg(sparkPoints, '%', 105)}
         </div>
@@ -2047,24 +2141,24 @@ window.addEventListener('error', function(e) {
 
       <!-- QUICK ACTIONS -->
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 mb-6">
+        <button onclick="GVApp.navigate('plants')" class="gv-card p-4 sm:p-5 text-left hover:border-[#2FA36B] transition group">
+          <div class="w-11 h-11 rounded-2xl bg-[#E5F4EB] text-[#154D34] flex items-center justify-center mb-3 group-hover:scale-105 transition">${gvIcon('list', 22)}</div>
+          <div class="font-extrabold text-sm text-[#11221A]">Daftar Titik Tanaman</div>
+          <div class="text-xs text-[#647A6E] mt-0.5">Cari, urutkan, edit &amp; hapus</div>
+        </button>
         <button onclick="GVApp.navigate('add-plant')" class="gv-card p-4 sm:p-5 text-left hover:border-[#2FA36B] transition group">
           <div class="w-11 h-11 rounded-2xl bg-[#E5F4EB] text-[#154D34] flex items-center justify-center mb-3 group-hover:scale-105 transition">${gvIcon('sprout', 22)}</div>
           <div class="font-extrabold text-sm text-[#11221A]">Tambah Tanaman</div>
           <div class="text-xs text-[#647A6E] mt-0.5">Satuan atau massal</div>
         </button>
-        <button onclick="GVApp.navigate('print-qr')" class="gv-card p-4 sm:p-5 text-left hover:border-[#2FA36B] transition group">
-          <div class="w-11 h-11 rounded-2xl bg-[#E5F4EB] text-[#154D34] flex items-center justify-center mb-3 group-hover:scale-105 transition">${gvIcon('qr', 22)}</div>
-          <div class="font-extrabold text-sm text-[#11221A]">Cetak Label QR</div>
-          <div class="text-xs text-[#647A6E] mt-0.5">Grid A4 siap laminasi</div>
-        </button>
         <button onclick="GVApp.navigate('map')" class="gv-card p-4 sm:p-5 text-left hover:border-[#2FA36B] transition group">
           <div class="w-11 h-11 rounded-2xl bg-[#E5F4EB] text-[#154D34] flex items-center justify-center mb-3 group-hover:scale-105 transition">${gvIcon('map', 22)}</div>
-          <div class="font-extrabold text-sm text-[#11221A]">Peta & Batas Blok</div>
-          <div class="text-xs text-[#647A6E] mt-0.5">GPS & poligon SHP</div>
+          <div class="font-extrabold text-sm text-[#11221A]">Peta &amp; Batas Blok</div>
+          <div class="text-xs text-[#647A6E] mt-0.5">GPS, SHP &amp; citra KMZ/PDF</div>
         </button>
-        <button onclick="GVApp.navigate('dashboard')" class="gv-card p-4 sm:p-5 text-left hover:border-[#2FA36B] transition group">
+        <button onclick="GVApp.navigate('survival-board')" class="gv-card p-4 sm:p-5 text-left hover:border-[#2FA36B] transition group">
           <div class="w-11 h-11 rounded-2xl bg-[#E5F4EB] text-[#154D34] flex items-center justify-center mb-3 group-hover:scale-105 transition">${gvIcon('chart', 22)}</div>
-          <div class="font-extrabold text-sm text-[#11221A]">Care Insights</div>
+          <div class="font-extrabold text-sm text-[#11221A]">Survival Board</div>
           <div class="text-xs text-[#647A6E] mt-0.5">Survival rate per blok</div>
         </button>
       </div>
@@ -2076,7 +2170,7 @@ window.addEventListener('error', function(e) {
             <h3 class="text-base font-extrabold text-[#11221A]">Daftar Titik Tanam Terbaru</h3>
             <p class="text-xs text-[#647A6E]">Klik titik untuk membuka halaman detail, monitoring, atau penyulaman</p>
           </div>
-          <button onclick="GVApp.navigate('print-qr')" class="text-xs font-bold text-[#2FA36B] hover:underline">Lihat Semua →</button>
+          <button onclick="GVApp.navigate('plants')" class="text-xs font-bold text-[#2FA36B] hover:underline">Lihat Semua →</button>
         </div>
         <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
           ${(state.plantsList || []).slice(0, 8).map(p => `
@@ -2093,6 +2187,126 @@ window.addEventListener('error', function(e) {
               ${p.statusData === 'Belum Lengkap' ? `<div class="mt-2 text-[11px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-lg inline-flex items-center gap-1">${gvIcon('alert', 12)} GPS/Foto belum lengkap</div>` : ''}
             </div>
           `).join('')}
+        </div>
+      </div>`;
+  }
+
+  /* ==================== 2B. DAFTAR TITIK TANAMAN (TABEL + SEARCH, REFRESH, URUTKAN, EDIT & HAPUS) ==================== */
+  function getFilteredSortedPlants() {
+    const q = String(state.plantsSearch || '').trim().toLowerCase();
+    const blk = String(state.plantsBlokFilter || '').trim().toUpperCase();
+    let list = (state.plantsList || []).filter(p => {
+      if (blk && p.kodeBlok !== blk) return false;
+      if (q) {
+        const hay = (p.idTanaman + ' ' + p.kodeBlok + ' ' + p.namaJenis + ' ' + p.statusTerakhir + ' ' + (p.tglTanamGenerasiAktif || '')).toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const sort = state.plantsSort || 'newest';
+    const statusOrder = { 'Hidup': 1, 'Sakit': 2, 'Mati': 3 };
+    if (sort === 'id_asc') list.sort((a, b) => a.idTanaman.localeCompare(b.idTanaman));
+    else if (sort === 'id_desc') list.sort((a, b) => b.idTanaman.localeCompare(a.idTanaman));
+    else if (sort === 'blok_asc') list.sort((a, b) => a.kodeBlok.localeCompare(b.kodeBlok) || a.idTanaman.localeCompare(b.idTanaman));
+    else if (sort === 'tinggi_desc') list.sort((a, b) => (b.tinggiTerakhirCm || 0) - (a.tinggiTerakhirCm || 0));
+    else if (sort === 'tinggi_asc') list.sort((a, b) => (a.tinggiTerakhirCm || 0) - (b.tinggiTerakhirCm || 0));
+    else if (sort === 'status_asc') list.sort((a, b) => (statusOrder[a.statusTerakhir] || 9) - (statusOrder[b.statusTerakhir] || 9));
+    return list;
+  }
+
+  function renderPlantsTableRows(items) {
+    if (!items.length) {
+      return `<tr><td colspan="8" class="py-10 text-center text-sm text-[#7B9488]">Tidak ada titik tanaman yang cocok dengan pencarian.</td></tr>`;
+    }
+    return items.map(p => `
+      <tr class="hover:bg-[#F2F8F4] transition">
+        <td class="py-3 pr-3 whitespace-nowrap">
+          <button type="button" onclick="GVApp.openPlant('${esc(p.idTanaman)}')" class="font-extrabold text-[#154D34] hover:underline text-left">${esc(p.idTanaman)}</button>
+          ${p.statusData === 'Belum Lengkap' ? '<div class="text-[10px] font-bold text-amber-700">GPS belum lengkap</div>' : ''}
+        </td>
+        <td class="py-3 px-2 font-bold">${esc(p.kodeBlok)}</td>
+        <td class="py-3 px-2 font-semibold text-[#11221A]">${esc(p.namaJenis)}</td>
+        <td class="py-3 px-2 text-[#647A6E] whitespace-nowrap">${esc(p.tglTanamGenerasiAktif || '-')}</td>
+        <td class="py-3 px-2 font-semibold whitespace-nowrap">${p.tinggiTerakhirCm || 0} cm</td>
+        <td class="py-3 px-2 text-center"><span class="px-2 py-0.5 rounded-lg bg-slate-100 text-xs font-bold">G${p.generasiAktif}</span></td>
+        <td class="py-3 px-2 whitespace-nowrap">${statusBadge(p.statusTerakhir)}</td>
+        <td class="py-3 pl-2 text-right whitespace-nowrap">
+          <div class="inline-flex items-center gap-1.5">
+            <button type="button" onclick="GVApp.openEditPlantModal('${esc(p.idTanaman)}','${esc(p.kodeJenis)}','${esc(p.statusTerakhir)}')" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#E5F4EB] hover:bg-[#D5ECDF] text-[#154D34] text-xs font-bold transition" title="Edit Data Titik">
+              ${gvIcon('edit', 13)} Edit
+            </button>
+            <button type="button" onclick="GVApp.confirmDeletePlant('${esc(p.idTanaman)}')" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold transition" title="Hapus Data Titik">
+              ${gvIcon('trash', 13)} Hapus
+            </button>
+          </div>
+        </td>
+      </tr>`).join('');
+  }
+
+  function renderPlantsTableView() {
+    const items = getFilteredSortedPlants();
+    return `
+      <div class="space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-2xl font-extrabold text-[#11221A]">Daftar Titik Tanaman</h2>
+            <p class="text-xs text-[#647A6E]">Kelola, cari, urutkan, edit, atau hapus data seluruh titik tanam (<span id="plants-table-count">${items.length}</span> titik ditampilkan)</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button onclick="GVApp.navigate('add-plant')" class="gv-btn-primary !min-h-[42px]">${gvIcon('plus', 17)} Tambah Titik</button>
+            <button onclick="GVApp.navigate('print-qr')" class="gv-btn-soft !min-h-[42px]">${gvIcon('qr', 17)} Cetak QR</button>
+          </div>
+        </div>
+
+        <!-- TOOLBAR: SEARCH, FILTER BLOK, URUTKAN, REFRESH -->
+        <div class="gv-card p-4 flex flex-col md:flex-row items-stretch md:items-center gap-3">
+          <div class="relative flex-1">
+            <span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#7B9488]">${gvIcon('search', 16)}</span>
+            <input id="plants-search-input" type="text" value="${esc(state.plantsSearch)}" oninput="GVApp.setPlantsSearch(this.value)" placeholder="Cari ID, kode blok, jenis, atau status..." class="gv-input !pl-10 !min-h-[44px]" />
+          </div>
+
+          <div class="flex flex-wrap sm:flex-nowrap items-center gap-2.5">
+            <select onchange="GVApp.setPlantsBlokFilter(this.value)" class="gv-input !min-h-[44px] !w-full sm:!w-40 !text-xs font-semibold">
+              <option value="">Semua Blok</option>
+              ${state.bloks.map(b => `<option value="${esc(b.kodeBlok)}" ${state.plantsBlokFilter === b.kodeBlok ? 'selected' : ''}>Blok ${esc(b.kodeBlok)}</option>`).join('')}
+            </select>
+
+            <select onchange="GVApp.setPlantsSort(this.value)" class="gv-input !min-h-[44px] !w-full sm:!w-48 !text-xs font-semibold" title="Urutkan">
+              <option value="newest" ${state.plantsSort === 'newest' ? 'selected' : ''}>Urutkan: Terbaru</option>
+              <option value="id_asc" ${state.plantsSort === 'id_asc' ? 'selected' : ''}>ID Tanaman (A → Z)</option>
+              <option value="id_desc" ${state.plantsSort === 'id_desc' ? 'selected' : ''}>ID Tanaman (Z → A)</option>
+              <option value="blok_asc" ${state.plantsSort === 'blok_asc' ? 'selected' : ''}>Kode Blok (A → Z)</option>
+              <option value="tinggi_desc" ${state.plantsSort === 'tinggi_desc' ? 'selected' : ''}>Tinggi Tertinggi</option>
+              <option value="tinggi_asc" ${state.plantsSort === 'tinggi_asc' ? 'selected' : ''}>Tinggi Terendah</option>
+              <option value="status_asc" ${state.plantsSort === 'status_asc' ? 'selected' : ''}>Status (Hidup → Mati)</option>
+            </select>
+
+            <button type="button" onclick="GVApp.refreshPlantsTable()" class="gv-btn-soft !min-h-[44px] !px-4 !text-xs shrink-0" title="Muat Ulang Data">
+              ${gvIcon('refresh', 16)} Refresh
+            </button>
+          </div>
+        </div>
+
+        <!-- DATA TABLE -->
+        <div class="gv-card p-5 sm:p-6 overflow-x-auto">
+          <table class="w-full text-left text-xs sm:text-sm">
+            <thead>
+              <tr class="text-[#647A6E] border-b border-emerald-900/10">
+                <th class="py-2.5 pr-3">ID Tanaman</th>
+                <th class="py-2.5 px-2">Blok</th>
+                <th class="py-2.5 px-2">Jenis</th>
+                <th class="py-2.5 px-2">Tgl Tanam</th>
+                <th class="py-2.5 px-2">Tinggi</th>
+                <th class="py-2.5 px-2 text-center">Gen</th>
+                <th class="py-2.5 px-2">Status</th>
+                <th class="py-2.5 pl-2 text-right">Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="plants-table-tbody" class="divide-y divide-emerald-900/6">
+              ${renderPlantsTableRows(items)}
+            </tbody>
+          </table>
         </div>
       </div>`;
   }
@@ -2590,10 +2804,10 @@ window.addEventListener('error', function(e) {
       </div>`;
   }
 
-  /* ==================== 8. DASHBOARD SURVIVAL RATE (CARE INSIGHTS STYLE) ==================== */
-  function renderDashboardView() {
+  /* ==================== 8. SURVIVAL BOARD (SURVIVAL RATE PER BLOK) ==================== */
+  function renderSurvivalBoardView() {
     const d = state.dashboard;
-    if (!d) return '<div class="gv-card p-12 text-center text-sm text-[#647A6E]">Memuat dashboard survival rate...</div>';
+    if (!d) return '<div class="gv-card p-12 text-center text-sm text-[#647A6E]">Memuat Survival Board...</div>';
     const ov = d.overall;
     const trendPts = (d.trends || []).map(t => ({ label: t.periode.slice(5), value: t.survivalRate }));
 
@@ -2604,8 +2818,8 @@ window.addEventListener('error', function(e) {
       <div class="space-y-5">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h2 class="text-2xl font-extrabold text-[#11221A]">Care Insights & Survival Rate</h2>
-            <p class="text-xs text-[#647A6E]">Periode ${esc(d.periode)} • Rumus: Hidup (Gen Aktif) ÷ Total Titik × 100%</p>
+            <h2 class="text-2xl font-extrabold text-[#11221A]">Survival Board</h2>
+            <p class="text-xs text-[#647A6E]">Survival Rate per Blok • Periode ${esc(d.periode)} • Rumus: Hidup (Gen Aktif) ÷ Total Titik × 100%</p>
           </div>
           <div class="flex items-center gap-2">
             <div class="gv-pill-switch">
@@ -2613,7 +2827,7 @@ window.addEventListener('error', function(e) {
               <button class="${state.dashboardTab === 'tren' ? 'active' : ''}" onclick="GVApp.setDashboardTab('tren')">Tren</button>
               <button class="${state.dashboardTab === 'aksi' ? 'active' : ''}" onclick="GVApp.setDashboardTab('aksi')">Tindakan</button>
             </div>
-            <button onclick="GVApp.navigate('dashboard', {forceRefresh:true})" class="w-10 h-10 rounded-full bg-white border border-emerald-900/10 flex items-center justify-center text-[#154D34]" title="Muat Ulang">${gvIcon('refresh', 17)}</button>
+            <button onclick="GVApp.navigate('survival-board', {forceRefresh:true})" class="w-10 h-10 rounded-full bg-white border border-emerald-900/10 flex items-center justify-center text-[#154D34]" title="Muat Ulang">${gvIcon('refresh', 17)}</button>
           </div>
         </div>
 
@@ -2972,21 +3186,40 @@ window.addEventListener('error', function(e) {
           <table class="w-full text-left text-xs sm:text-sm">
             <thead>
               <tr class="text-[#647A6E] border-b border-emerald-900/10">
-                <th class="py-2">Username</th><th class="py-2">Nama</th><th class="py-2">Peran</th><th class="py-2">Status</th><th class="py-2 text-right">Aksi</th>
+                <th class="py-2 pr-2">Username</th>
+                <th class="py-2 px-2">Nama</th>
+                <th class="py-2 px-2">Password</th>
+                <th class="py-2 px-2">Peran</th>
+                <th class="py-2 px-2">Status</th>
+                <th class="py-2 pl-2 text-right">Aksi</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-emerald-900/6">
-              ${state.adminUsers.map(u => `
+              ${state.adminUsers.map(u => {
+                const shown = !!state.revealedUserPws[u.username];
+                const hasPw = !!(u.passwordPlain && String(u.passwordPlain).length);
+                return `
                 <tr>
-                  <td class="py-3 font-bold">${esc(u.username)}</td>
-                  <td class="py-3">${esc(u.namaLengkap)}</td>
-                  <td class="py-3"><span class="px-2.5 py-0.5 rounded-full text-xs font-bold ${u.role === 'Admin' ? 'bg-[#154D34] text-white' : 'bg-[#E5F4EB] text-[#154D34]'}">${esc(u.role)}</span></td>
-                  <td class="py-3">${u.aktif ? '<span class="text-emerald-700 font-bold">Aktif</span>' : '<span class="text-red-600 font-bold">Nonaktif</span>'}</td>
-                  <td class="py-3 text-right space-x-1.5">
+                  <td class="py-3 pr-2 font-bold">${esc(u.username)}</td>
+                  <td class="py-3 px-2">${esc(u.namaLengkap)}</td>
+                  <td class="py-3 px-2 whitespace-nowrap">
+                    <div class="inline-flex items-center gap-1.5">
+                      <span class="font-mono text-xs px-2 py-0.5 rounded-lg bg-[#F2F8F4] text-[#11221A]">
+                        ${shown ? (hasPw ? esc(u.passwordPlain) : 'Reset PW dulu') : '••••••••'}
+                      </span>
+                      <button type="button" onclick="GVApp.toggleRevealUserPw('${esc(u.username)}')" class="w-7 h-7 rounded-lg bg-[#E5F4EB] hover:bg-[#D5ECDF] text-[#154D34] inline-flex items-center justify-center transition" title="${shown ? 'Sembunyikan Password' : 'Lihat Password'}">
+                        ${shown ? gvIcon('eye-off', 14) : gvIcon('eye', 14)}
+                      </button>
+                    </div>
+                  </td>
+                  <td class="py-3 px-2"><span class="px-2.5 py-0.5 rounded-full text-xs font-bold ${u.role === 'Admin' ? 'bg-[#154D34] text-white' : 'bg-[#E5F4EB] text-[#154D34]'}">${esc(u.role)}</span></td>
+                  <td class="py-3 px-2">${u.aktif ? '<span class="text-emerald-700 font-bold">Aktif</span>' : '<span class="text-red-600 font-bold">Nonaktif</span>'}</td>
+                  <td class="py-3 pl-2 text-right space-x-1.5 whitespace-nowrap">
                     <button onclick="GVApp.promptResetPassword('${esc(u.username)}')" class="text-xs font-bold text-[#154D34] underline">Reset PW</button>
                     <button onclick="GVApp.toggleUserActive('${esc(u.username)}', ${!u.aktif})" class="text-xs font-bold ${u.aktif ? 'text-red-600' : 'text-emerald-700'} underline">${u.aktif ? 'Nonaktifkan' : 'Aktifkan'}</button>
                   </td>
-                </tr>`).join('')}
+                </tr>`;
+              }).join('')}
             </tbody>
           </table>
         </div>
@@ -3338,12 +3571,13 @@ window.addEventListener('error', function(e) {
     let body = '';
     if (state.view === 'login') body = renderLoginView();
     else if (state.view === 'home') body = renderHomeView();
+    else if (state.view === 'plants') body = renderPlantsTableView();
     else if (state.view === 'plant') body = renderPlantView();
     else if (state.view === 'add-plant') body = renderAddPlantView();
     else if (state.view === 'print-qr') body = renderPrintQrView();
     else if (state.view === 'monitoring') body = renderMonitoringView();
     else if (state.view === 'sulam') body = renderSulamView();
-    else if (state.view === 'dashboard') body = renderDashboardView();
+    else if (state.view === 'survival-board' || state.view === 'dashboard') body = renderSurvivalBoardView();
     else if (state.view === 'map') body = renderMapView();
     else if (state.view === 'admin') body = renderAdminView();
 
@@ -3358,6 +3592,55 @@ window.addEventListener('error', function(e) {
     showOfflineQueueModal,
     syncOfflineQueue,
     checkAddPlantPip,
+
+    toggleTheme() {
+      state.theme = state.theme === 'dark' ? 'light' : 'dark';
+      document.documentElement.classList.toggle('dark', state.theme === 'dark');
+      try { localStorage.setItem('gv_theme', state.theme); } catch (e) {}
+      render();
+    },
+
+    toggleSidebar() {
+      state.sidebarCollapsed = !state.sidebarCollapsed;
+      try { localStorage.setItem('gv_sidebar_collapsed', state.sidebarCollapsed ? '1' : '0'); } catch (e) {}
+      render();
+    },
+
+    toggleMobileSidebar(open) {
+      state.mobileSidebarOpen = open === undefined ? !state.mobileSidebarOpen : Boolean(open);
+      render();
+    },
+
+    setPlantsSearch(val) {
+      state.plantsSearch = val;
+      const items = getFilteredSortedPlants();
+      const tbody = document.getElementById('plants-table-tbody');
+      const cnt = document.getElementById('plants-table-count');
+      if (tbody) tbody.innerHTML = renderPlantsTableRows(items);
+      if (cnt) cnt.textContent = items.length;
+    },
+
+    setPlantsBlokFilter(val) {
+      state.plantsBlokFilter = val;
+      render();
+    },
+
+    setPlantsSort(val) {
+      state.plantsSort = val;
+      render();
+    },
+
+    async refreshPlantsTable() {
+      toast('Memuat ulang daftar titik tanaman...', 'info');
+      await loadPlantsList({ limit: 500 });
+      render();
+      toast('Daftar titik tanaman diperbarui.', 'success');
+    },
+
+    toggleRevealUserPw(username) {
+      state.revealedUserPws[username] = !state.revealedUserPws[username];
+      render();
+    },
 
     quickFillLogin(u, p) {
       document.getElementById('login-username').value = u;
@@ -3461,7 +3744,7 @@ window.addEventListener('error', function(e) {
     setActionTab(tab) { state.actionTab = tab; render(); },
 
     async filterPlantsByBlok(kodeBlok) {
-      navigate('print-qr', { kodeBlok });
+      navigate('plants', { kodeBlok });
     },
 
     async previewCompressedPhoto(input, imgId, hiddenId) {
@@ -3769,6 +4052,8 @@ window.addEventListener('error', function(e) {
       try {
         await GVApi.call('apiAdminResetPassword', state.token, username, np);
         toast('Password ' + username + ' berhasil direset.', 'success');
+        await loadAdminTabData();
+        render();
       } catch (err) { toast(err.message, 'error'); }
     },
     async toggleUserActive(username, aktif) {
@@ -4071,8 +4356,9 @@ window.addEventListener('error', function(e) {
           catatan: document.getElementById('ep-catatan').value
         });
         closeModal();
-        toast('Data ' + id + ' dikoreksi dan tercatat di Log Audit.', 'success');
-        await loadAdminTabData();
+        toast('Data ' + id + ' diperbarui dan tercatat di Log Audit.', 'success');
+        if (state.view === 'plants') await loadPlantsList({ limit: 500 });
+        else await loadAdminTabData();
         render();
       } catch (err) { toast(err.message, 'error'); }
     },
@@ -4082,7 +4368,8 @@ window.addEventListener('error', function(e) {
       try {
         await GVApi.call('apiAdminDeletePlant', state.token, id, alasan);
         toast('Data ' + id + ' dihapus.', 'info');
-        await loadAdminTabData();
+        if (state.view === 'plants') await loadPlantsList({ limit: 500 });
+        else await loadAdminTabData();
         render();
       } catch (err) { toast(err.message, 'error'); }
     }
@@ -4115,6 +4402,7 @@ window.addEventListener('error', function(e) {
   window.addEventListener('offline', () => { state.online = false; toast('Anda sedang offline. Input akan disimpan di antrian lokal.', 'warning'); render(); });
 
   (async function init() {
+    document.documentElement.classList.toggle('dark', state.theme === 'dark');
     try {
       await refreshOfflineQueue();
     } catch (e) {}
