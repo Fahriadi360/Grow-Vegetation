@@ -556,6 +556,52 @@
     }
     if (fnName === 'apiAdminGetAuditLog') return { ok: true, logs: db.auditLogs };
 
+    if (fnName === 'apiListBasemaps') {
+      return { ok: true, basemaps: db.basemaps || [] };
+    }
+    if (fnName === 'apiAdminUploadBasemap') {
+      const [, p] = args;
+      if (!db.basemaps) db.basemaps = [];
+      const idPeta = 'MAP-' + Date.now().toString(36).toUpperCase().slice(-6);
+      const item = {
+        idPeta,
+        namaPeta: p.namaPeta,
+        tipe: p.tipe,
+        fileId: 'demo-' + idPeta,
+        fileUrl: p.imageBase64 || '',
+        south: p.south !== undefined && p.south !== '' ? Number(p.south) : null,
+        west: p.west !== undefined && p.west !== '' ? Number(p.west) : null,
+        north: p.north !== undefined && p.north !== '' ? Number(p.north) : null,
+        east: p.east !== undefined && p.east !== '' ? Number(p.east) : null,
+        opacity: Number(p.opacity || 0.85),
+        aktif: true,
+        diunggahOleh: sessionUser ? sessionUser.username : 'admin',
+        diunggahPada: new Date().toISOString(),
+        keterangan: p.keterangan || '',
+        geoJson: p.geoJson || null
+      };
+      db.basemaps.unshift(item);
+      db.auditLogs.unshift({ waktu: new Date().toISOString(), username: sessionUser.username, aksi: 'UPLOAD_PETA_DASAR', target: idPeta, detail: p.tipe + ': ' + p.namaPeta });
+      saveDemoDb(db);
+      return { ok: true, idPeta };
+    }
+    if (fnName === 'apiAdminToggleBasemap') {
+      const [, id, aktif] = args;
+      const b = (db.basemaps || []).find(x => x.idPeta === id);
+      if (b) b.aktif = Boolean(aktif);
+      db.auditLogs.unshift({ waktu: new Date().toISOString(), username: sessionUser.username, aksi: 'TOGGLE_PETA_DASAR', target: id, detail: 'Aktif: ' + Boolean(aktif) });
+      saveDemoDb(db);
+      return { ok: true };
+    }
+    if (fnName === 'apiAdminDeleteBasemap') {
+      const [, id] = args;
+      const target = (db.basemaps || []).find(x => x.idPeta === id);
+      db.basemaps = (db.basemaps || []).filter(x => x.idPeta !== id);
+      db.auditLogs.unshift({ waktu: new Date().toISOString(), username: sessionUser.username, aksi: 'DELETE_PETA_DASAR', target: id, detail: 'Hapus peta dasar: ' + (target ? target.namaPeta : id) });
+      saveDemoDb(db);
+      return { ok: true };
+    }
+
     throw new Error('Fungsi demo tidak dikenal: ' + fnName);
   }
 
@@ -675,7 +721,8 @@
       zoom: zoom || 15,
       layers: [osm]
     });
-    L.control.layers({ 'OpenStreetMap': osm, 'Citra Satelit': sat }, null, { position: 'topright' }).addTo(map);
+    const layersCtrl = L.control.layers({ 'OpenStreetMap': osm, 'Citra Satelit': sat }, {}, { position: 'topright' }).addTo(map);
+    map._gvLayersControl = layersCtrl;
     el._gvMap = map;
     setTimeout(() => map.invalidateSize(), 180);
     return map;
@@ -885,15 +932,315 @@
     });
   }
 
+  /* ==================== KMZ & PDF BASEMAP / IMAGERY PARSERS ==================== */
+  function computeGeoBounds(geo) {
+    let south = Infinity, west = Infinity, north = -Infinity, east = -Infinity;
+    function walk(c) {
+      if (!Array.isArray(c)) return;
+      if (typeof c[0] === 'number' && typeof c[1] === 'number') {
+        if (c[1] < south) south = c[1];
+        if (c[1] > north) north = c[1];
+        if (c[0] < west) west = c[0];
+        if (c[0] > east) east = c[0];
+      } else {
+        c.forEach(walk);
+      }
+    }
+    if (!geo) return null;
+    if (geo.type === 'FeatureCollection') (geo.features || []).forEach(f => f.geometry && walk(f.geometry.coordinates));
+    else if (geo.type === 'Feature' && geo.geometry) walk(geo.geometry.coordinates);
+    else if (geo.coordinates) walk(geo.coordinates);
+    if (!isFinite(south)) return null;
+    return {
+      south: Number(south.toFixed(6)),
+      west: Number(west.toFixed(6)),
+      north: Number(north.toFixed(6)),
+      east: Number(east.toFixed(6))
+    };
+  }
+
+  function resizeDataUrl(dataUrl, maxSide = 2048, preferPng = false, quality = 0.84) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        let w = img.width, h = img.height;
+        if (w > h && w > maxSide) { h = Math.round((h * maxSide) / w); w = maxSide; }
+        else if (h >= w && h > maxSide) { w = Math.round((w * maxSide) / h); h = maxSide; }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        const out = preferPng ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', quality);
+        resolve(out);
+      };
+      img.onerror = () => reject(new Error('Gagal memproses gambar citra dari file.'));
+      img.src = dataUrl;
+    });
+  }
+
+  function parseKmlCoordsList(text) {
+    return String(text || '').trim().split(/\s+/).map(pair => {
+      const parts = pair.split(',').map(Number);
+      if (parts.length >= 2 && !isNaN(parts[0]) && !isNaN(parts[1])) {
+        return [Number(parts[0].toFixed(6)), Number(parts[1].toFixed(6))];
+      }
+      return null;
+    }).filter(Boolean);
+  }
+
+  function parseKmlPlacemarksToGeoJson(xmlDoc) {
+    const features = [];
+    const placemarks = Array.from(xmlDoc.getElementsByTagName('Placemark'));
+    placemarks.forEach(pm => {
+      const nameEl = pm.getElementsByTagName('name')[0];
+      const name = nameEl ? nameEl.textContent.trim() : '';
+
+      Array.from(pm.getElementsByTagName('Polygon')).forEach(poly => {
+        const outer = poly.getElementsByTagName('outerBoundaryIs')[0];
+        const coordsEl = outer ? outer.getElementsByTagName('coordinates')[0] : poly.getElementsByTagName('coordinates')[0];
+        if (!coordsEl) return;
+        const ring = parseKmlCoordsList(coordsEl.textContent);
+        if (ring.length >= 3) {
+          features.push({ type: 'Feature', properties: { name }, geometry: { type: 'Polygon', coordinates: [ring] } });
+        }
+      });
+
+      Array.from(pm.getElementsByTagName('LineString')).forEach(ls => {
+        const coordsEl = ls.getElementsByTagName('coordinates')[0];
+        if (!coordsEl) return;
+        const pts = parseKmlCoordsList(coordsEl.textContent);
+        if (pts.length >= 2) {
+          features.push({ type: 'Feature', properties: { name }, geometry: { type: 'LineString', coordinates: pts } });
+        }
+      });
+
+      Array.from(pm.getElementsByTagName('Point')).forEach(pt => {
+        const coordsEl = pt.getElementsByTagName('coordinates')[0];
+        if (!coordsEl) return;
+        const pts = parseKmlCoordsList(coordsEl.textContent);
+        if (pts.length >= 1) {
+          features.push({ type: 'Feature', properties: { name }, geometry: { type: 'Point', coordinates: pts[0] } });
+        }
+      });
+    });
+    return { type: 'FeatureCollection', features };
+  }
+
+  async function parseKmzFile(file) {
+    if (!file) throw new Error('Pilih file .kmz atau .kml terlebih dahulu.');
+    if (file.size > 25 * 1024 * 1024) throw new Error('Ukuran file KMZ maksimal 25 MB.');
+
+    const baseName = file.name.replace(/\.(kmz|kml)$/i, '');
+    let kmlText = '';
+    let zip = null;
+
+    if (/\.kml$/i.test(file.name)) {
+      kmlText = await file.text();
+    } else {
+      if (typeof JSZip === 'undefined') throw new Error('Library JSZip belum termuat. Pastikan koneksi internet aktif.');
+      zip = await JSZip.loadAsync(await file.arrayBuffer());
+      const kmlNames = Object.keys(zip.files).filter(n => /\.kml$/i.test(n) && !zip.files[n].dir);
+      if (!kmlNames.length) throw new Error('File .kml tidak ditemukan di dalam arsip KMZ.');
+      const mainKml = kmlNames.find(n => /(^|\/)doc\.kml$/i.test(n)) || kmlNames[0];
+      kmlText = await zip.files[mainKml].async('string');
+    }
+
+    const xml = new DOMParser().parseFromString(kmlText, 'text/xml');
+    const overlays = Array.from(xml.getElementsByTagName('GroundOverlay'));
+
+    if (overlays.length > 0 && zip) {
+      // Pick the first GroundOverlay with a valid local image inside the KMZ
+      for (const ov of overlays) {
+        const hrefEl = ov.getElementsByTagName('href')[0];
+        if (!hrefEl) continue;
+        const rawHref = hrefEl.textContent.trim().replace(/^\.\//, '');
+        const entryName = Object.keys(zip.files).find(n =>
+          n.toLowerCase() === rawHref.toLowerCase() || n.toLowerCase().endsWith('/' + rawHref.toLowerCase())
+        );
+        if (!entryName) continue;
+
+        let north = NaN, south = NaN, east = NaN, west = NaN;
+        const box = ov.getElementsByTagName('LatLonBox')[0];
+        if (box) {
+          const getNum = (tag) => {
+            const el = box.getElementsByTagName(tag)[0];
+            return el ? parseFloat(el.textContent.trim()) : NaN;
+          };
+          north = getNum('north'); south = getNum('south'); east = getNum('east'); west = getNum('west');
+        } else {
+          // Support gx:LatLonQuad
+          const quad = ov.getElementsByTagName('gx:LatLonQuad')[0] || ov.getElementsByTagName('LatLonQuad')[0];
+          const coordsEl = quad ? quad.getElementsByTagName('coordinates')[0] : null;
+          if (coordsEl) {
+            const pts = parseKmlCoordsList(coordsEl.textContent);
+            if (pts.length >= 3) {
+              west = Math.min(...pts.map(p => p[0]));
+              east = Math.max(...pts.map(p => p[0]));
+              south = Math.min(...pts.map(p => p[1]));
+              north = Math.max(...pts.map(p => p[1]));
+            }
+          }
+        }
+
+        const isPng = /\.png$/i.test(entryName);
+        const mime = isPng ? 'image/png' : 'image/jpeg';
+        const b64 = await zip.files[entryName].async('base64');
+        const resized = await resizeDataUrl('data:' + mime + ';base64,' + b64, 2048, isPng, 0.84);
+        const ovNameEl = ov.getElementsByTagName('name')[0];
+        const hasGeoBounds = ![north, south, east, west].some(isNaN) && south < north && west < east;
+
+        return {
+          tipe: 'KMZ_IMAGE',
+          namaPeta: (ovNameEl && ovNameEl.textContent.trim()) || baseName,
+          imageBase64: resized,
+          south: hasGeoBounds ? Number(south.toFixed(6)) : '',
+          west: hasGeoBounds ? Number(west.toFixed(6)) : '',
+          north: hasGeoBounds ? Number(north.toFixed(6)) : '',
+          east: hasGeoBounds ? Number(east.toFixed(6)) : '',
+          hasGeoBounds,
+          info: 'Peta citra GroundOverlay dari KMZ' + (overlays.length > 1 ? ' (layer utama dari ' + overlays.length + ' overlay)' : '')
+        };
+      }
+    }
+
+    // Fallback: parse KML vector placemarks
+    const geoJson = parseKmlPlacemarksToGeoJson(xml);
+    if (!geoJson.features.length) {
+      throw new Error('KMZ tidak berisi GroundOverlay citra maupun Placemark vektor yang dapat dibaca.');
+    }
+    const bounds = computeGeoBounds(geoJson);
+    return {
+      tipe: 'KMZ_VECTOR',
+      namaPeta: baseName,
+      geoJson,
+      featureCount: geoJson.features.length,
+      south: bounds ? bounds.south : '',
+      west: bounds ? bounds.west : '',
+      north: bounds ? bounds.north : '',
+      east: bounds ? bounds.east : '',
+      hasGeoBounds: !!bounds,
+      info: 'Peta vektor KMZ (' + geoJson.features.length + ' fitur)'
+    };
+  }
+
+  function extractGeoPdfBounds(bytes) {
+    try {
+      // Scan PDF dictionary text for ISO 32000 GeoPDF /GPTS [lat1 lon1 lat2 lon2 ...]
+      const dec = new TextDecoder('latin1');
+      const sample = dec.decode(bytes);
+      const m = sample.match(/\/GPTS\s*\[\s*([0-9eE.+\-\s]+?)\s*\]/);
+      if (!m) return null;
+      const nums = m[1].trim().split(/\s+/).map(Number).filter(n => !isNaN(n));
+      if (nums.length < 4) return null;
+      const lats = [], lngs = [];
+      for (let i = 0; i + 1 < nums.length; i += 2) {
+        const a = nums[i], b = nums[i + 1];
+        if (Math.abs(a) <= 90 && Math.abs(b) <= 180) {
+          lats.push(a); lngs.push(b);
+        }
+      }
+      if (lats.length < 2) return null;
+      const south = Math.min(...lats), north = Math.max(...lats);
+      const west = Math.min(...lngs), east = Math.max(...lngs);
+      if (south < north && west < east) {
+        return {
+          south: Number(south.toFixed(6)),
+          west: Number(west.toFixed(6)),
+          north: Number(north.toFixed(6)),
+          east: Number(east.toFixed(6))
+        };
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  async function parsePdfMapFile(file, pageNum = 1) {
+    if (!file) throw new Error('Pilih file .pdf terlebih dahulu.');
+    if (file.size > 25 * 1024 * 1024) throw new Error('Ukuran file PDF maksimal 25 MB.');
+    if (typeof pdfjsLib === 'undefined') throw new Error('Library PDF.js belum termuat. Pastikan koneksi internet aktif.');
+
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const geoBounds = extractGeoPdfBounds(bytes);
+
+    const pdf = await pdfjsLib.getDocument({ data: bytes }).promise;
+    const safePage = Math.min(Math.max(1, parseInt(pageNum, 10) || 1), pdf.numPages);
+    const page = await pdf.getPage(safePage);
+    const baseVp = page.getViewport({ scale: 1 });
+    const scale = Math.min(2.4, 1800 / Math.max(baseVp.width, baseVp.height, 1));
+    const vp = page.getViewport({ scale });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(vp.width);
+    canvas.height = Math.round(vp.height);
+    const ctx = canvas.getContext('2d');
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    const imageBase64 = canvas.toDataURL('image/jpeg', 0.85);
+
+    return {
+      tipe: 'PDF_IMAGE',
+      namaPeta: file.name.replace(/\.pdf$/i, ''),
+      imageBase64,
+      numPages: pdf.numPages,
+      pageNum: safePage,
+      south: geoBounds ? geoBounds.south : '',
+      west: geoBounds ? geoBounds.west : '',
+      north: geoBounds ? geoBounds.north : '',
+      east: geoBounds ? geoBounds.east : '',
+      hasGeoBounds: !!geoBounds,
+      info: geoBounds
+        ? 'GeoPDF terdeteksi otomatis (Hal. ' + safePage + '/' + pdf.numPages + ')'
+        : 'Peta PDF (Hal. ' + safePage + '/' + pdf.numPages + ') — atur koordinat batas atau pilih batas Blok'
+    };
+  }
+
+  function renderBasemapOverlays(map, basemaps, opacityOverride) {
+    if (!map || !basemaps || !basemaps.length) return { layers: [], bounds: null };
+    const layers = [];
+    const boundsGroup = L.latLngBounds([]);
+
+    basemaps.filter(b => b.aktif).forEach(b => {
+      let layer = null;
+      const op = opacityOverride !== undefined ? opacityOverride : (b.opacity || 0.85);
+
+      if ((b.tipe === 'KMZ_IMAGE' || b.tipe === 'PDF_IMAGE') && b.fileUrl && b.south !== null && b.north !== null) {
+        const bnd = [[Number(b.south), Number(b.west)], [Number(b.north), Number(b.east)]];
+        layer = L.imageOverlay(b.fileUrl, bnd, { opacity: op, interactive: false }).addTo(map);
+        boundsGroup.extend(bnd);
+      } else if (b.tipe === 'KMZ_VECTOR' && b.geoJson) {
+        layer = L.geoJSON(b.geoJson, {
+          style: { color: '#0284C7', weight: 2, fillColor: '#38BDF8', fillOpacity: Math.min(0.35, op * 0.3) }
+        }).addTo(map);
+        if (layer.getBounds && layer.getBounds().isValid()) boundsGroup.extend(layer.getBounds());
+      }
+
+      if (layer) {
+        layers.push({ idPeta: b.idPeta, tipe: b.tipe, layer });
+        if (map._gvLayersControl) {
+          const tag = b.tipe === 'PDF_IMAGE' ? 'PDF' : 'KMZ';
+          map._gvLayersControl.addOverlay(layer, '[' + tag + '] ' + b.namaPeta);
+        }
+      }
+    });
+
+    return { layers, bounds: boundsGroup.isValid() ? boundsGroup : null };
+  }
+
   global.GVMapShp = {
     PROJ_DEFS,
     createLeafletMap,
     renderBlockPolygons,
+    renderBasemapOverlays,
     isPointInGeoJson,
     findContainingBlock,
     getCurrentPosition,
     parseShpZipFile,
+    parseKmzFile,
+    parsePdfMapFile,
     computeCentroid,
+    computeGeoBounds,
     compressPhotoToBase64
   };
 })(window);
@@ -941,7 +1288,20 @@ window.addEventListener('error', function(e) {
 
     // Temp SHP preview state
     shpPreview: null,
-    shpZipFile: null
+    shpZipFile: null,
+
+    // Login UI state
+    loginTab: 'login', // login | qr
+    showLoginPassword: false,
+
+    // Admin Edit mode state
+    editingBlokKode: '',
+    editingJenisKode: '',
+
+    // Custom Basemaps (KMZ / PDF)
+    basemaps: [],
+    basemapPreview: null,
+    basemapOpacity: 0.85
   };
 
   /* ==================== HELPERS ==================== */
@@ -969,7 +1329,7 @@ window.addEventListener('error', function(e) {
   }
 
   function brandLogo(className = 'w-full h-full object-contain') {
-    return `<img src="Logo_Grow_Vegetation.png" onerror="if(this.src.indexOf('logo_grow_vegetation.png')===-1)this.src='logo_grow_vegetation.png'" alt="Grow Vegetation" class="${className}" />`;
+    return `<img src="Logo_Grow_Vegetation1.png" onerror="if(this.src.indexOf('logo_grow_vegetation1.png')===-1)this.src='logo_grow_vegetation1.png'" alt="Grow Vegetation" class="${className}" />`;
   }
 
   function gvIcon(name, size = 20, extraClass = '') {
@@ -995,7 +1355,12 @@ window.addEventListener('error', function(e) {
       calendar: '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
       clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
       'arrow-up-right': '<path d="M7 7h10v10"/><path d="M7 17 17 7"/>',
-      trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>'
+      trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
+      eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
+      'eye-off': '<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/>',
+      layers: '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
+      upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
+      'chevron-left': '<path d="m15 18-6-6 6-6"/>'
     };
     return `<span class="gv-icon ${extraClass}"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">${paths[name] || paths.home}</svg></span>`;
   }
@@ -1250,6 +1615,14 @@ window.addEventListener('error', function(e) {
     } catch (e) {}
   }
 
+  async function loadBasemaps() {
+    if (!state.token) return;
+    try {
+      const res = await GVApi.call('apiListBasemaps', state.token);
+      if (res && res.ok) state.basemaps = res.basemaps || [];
+    } catch (e) {}
+  }
+
   async function loadPlantsList(filters = {}) {
     if (!state.token) return;
     try {
@@ -1275,6 +1648,7 @@ window.addEventListener('error', function(e) {
     render();
     // Init mini map if authenticated and has coordinates
     if (state.plantDetail && state.plantDetail.ok && !state.plantDetail.isPublic && state.plantDetail.plant.lat) {
+      await Promise.all([loadBoundaries(), loadBasemaps()]);
       setTimeout(() => initPlantMiniMap(state.plantDetail.plant), 120);
     }
   }
@@ -1300,7 +1674,7 @@ window.addEventListener('error', function(e) {
       await loadDashboard(opts.forceRefresh);
       render();
     } else if (view === 'add-plant') {
-      await loadBoundaries();
+      await Promise.all([loadBoundaries(), loadBasemaps()]);
       render();
       if (state.addPlantTab === 'satuan') setTimeout(initAddPlantMap, 120);
     } else if (view === 'print-qr') {
@@ -1309,7 +1683,7 @@ window.addEventListener('error', function(e) {
       render();
       setTimeout(renderQrGridCodes, 120);
     } else if (view === 'map') {
-      await loadBoundaries();
+      await Promise.all([loadBoundaries(), loadBasemaps()]);
       render();
       setTimeout(initFullLocationMap, 120);
     } else if (view === 'admin') {
@@ -1330,6 +1704,8 @@ window.addEventListener('error', function(e) {
       if (res && res.ok) state.adminAudit = res.logs || [];
     } else if (state.adminTab === 'blok') {
       await loadBootstrap();
+    } else if (state.adminTab === 'basemap') {
+      await Promise.all([loadBootstrap(), loadBoundaries(), loadBasemaps()]);
     }
   }
 
@@ -1463,58 +1839,143 @@ window.addEventListener('error', function(e) {
       </div>`;
   }
 
-  /* ==================== 1. LOGIN VIEW ==================== */
+  /* ==================== 1. LOGIN VIEW (SPLIT-CARD REFERENCE DESIGN) ==================== */
   function renderLoginView() {
+    const isQrTab = state.loginTab === 'qr';
     return `
-      <div class="min-h-screen flex items-center justify-center p-4 sm:p-8">
-        <div class="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
-          <!-- Left Botanical Showcase (Desktop & Mobile header) -->
-          <div class="gv-hero-card p-8 sm:p-10 flex flex-col items-center justify-center text-center relative overflow-hidden">
-            <div class="botanical-orb mb-6">${brandLogo()}</div>
-            <div class="text-xs font-bold uppercase tracking-widest text-[#2FA36B] mb-2">Grow Vegetation</div>
-            <h1 class="text-2xl sm:text-3xl font-extrabold text-[#11221A] leading-tight mb-3">
-              Pantau setiap titik revegetasi agar tumbuh optimal.
-            </h1>
-            <p class="text-sm text-[#4A6357] max-w-sm">
-              Traceability berbasis QR code, pemetaan batas blok SHP, monitoring bulanan, dan dashboard survival rate real-time — siap untuk lapangan dan kantor.
-            </p>
-            ${state.pendingRedirectPlantId ? `
-              <div class="mt-5 px-4 py-2 rounded-full bg-white/80 text-xs font-bold text-[#154D34] border border-emerald-900/10">
-                Setelah login akan kembali ke titik: ${esc(state.pendingRedirectPlantId)}
-              </div>` : ''}
+      <div class="min-h-screen flex items-center justify-center p-3 sm:p-6 lg:p-8 bg-[#EAF3ED]">
+        <div class="gv-login-shell w-full max-w-5xl p-3 sm:p-4 grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch min-h-[580px]">
+
+          <!-- LEFT PANEL: Clean White Form (matches Reference Login Screen) -->
+          <div class="lg:col-span-6 order-2 lg:order-1 px-4 py-5 sm:px-8 sm:py-7 flex flex-col justify-between">
+            <!-- Top Mini Bar: Back/Brand + Segmented Pill Switch -->
+            <div class="flex items-center justify-between gap-2 mb-6">
+              ${state.pendingRedirectPlantId ? `
+                <button type="button" onclick="GVApp.openPlant('${esc(state.pendingRedirectPlantId)}')" class="w-9 h-9 rounded-full bg-[#EFF5F1] hover:bg-[#E2EFE7] text-[#11221A] flex items-center justify-center transition" title="Kembali ke Tanaman">
+                  ${gvIcon('chevron-left', 18)}
+                </button>` : `
+                <div class="flex items-center gap-2.5">
+                  <div class="w-9 h-9 rounded-xl bg-[#E5F4EB] p-1.5 flex items-center justify-center">${brandLogo()}</div>
+                  <span class="font-extrabold text-sm text-[#11221A] tracking-tight">Grow Vegetation</span>
+                </div>`}
+
+              <div class="inline-flex items-center bg-[#F1F5F3] rounded-full p-1 gap-0.5">
+                <button type="button" onclick="GVApp.setLoginTab('qr')" class="px-3.5 py-1.5 rounded-full text-xs font-bold transition ${isQrTab ? 'bg-[#154D34] text-white shadow-sm' : 'text-[#647A6E] hover:text-[#11221A]'}">Cek QR</button>
+                <button type="button" onclick="GVApp.setLoginTab('login')" class="px-4 py-1.5 rounded-full text-xs font-bold transition ${!isQrTab ? 'bg-[#154D34] text-white shadow-sm' : 'text-[#647A6E] hover:text-[#11221A]'}">Login</button>
+              </div>
+            </div>
+
+            <!-- Form Body -->
+            <div class="max-w-sm w-full mx-auto my-auto py-2">
+              ${!isQrTab ? `
+                <div class="mb-6">
+                  <h1 class="text-2xl sm:text-3xl font-extrabold text-[#11221A] tracking-tight">Selamat datang</h1>
+                  <p class="text-xs sm:text-sm text-[#647A6E] mt-1">Masuk untuk mendata, memonitor, dan memetakan lahan revegetasi.</p>
+                  ${state.pendingRedirectPlantId ? `
+                    <div class="mt-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#E5F4EB] text-[11px] font-bold text-[#154D34]">
+                      ${gvIcon('qr', 13)} Kembali ke titik: ${esc(state.pendingRedirectPlantId)}
+                    </div>` : ''}
+                </div>
+
+                <form onsubmit="GVApp.handleLogin(event)" class="space-y-3.5">
+                  <div class="gv-float-field">
+                    <label for="login-username">Username</label>
+                    <input id="login-username" type="text" required autocomplete="username" placeholder="petugas" />
+                  </div>
+                  <div class="gv-float-field pr-11">
+                    <label for="login-password">Password</label>
+                    <input id="login-password" type="${state.showLoginPassword ? 'text' : 'password'}" required autocomplete="current-password" placeholder="••••••••" />
+                    <button type="button" onclick="GVApp.toggleLoginPassword()" class="absolute right-3 top-1/2 -translate-y-1/2 text-[#7B9488] hover:text-[#154D34] p-1" title="Tampilkan / Sembunyikan Password">
+                      ${state.showLoginPassword ? gvIcon('eye-off', 18) : gvIcon('eye', 18)}
+                    </button>
+                  </div>
+                  <button id="login-submit-btn" type="submit" class="gv-btn-primary w-full !rounded-2xl !min-h-[50px] text-sm mt-2">
+                    Masuk
+                  </button>
+                </form>
+
+                <p class="text-center text-[11px] text-[#7B9488] mt-4">
+                  Lupa akun atau password? Hubungi Koordinator Tim Environment.
+                </p>
+
+                ${!GVApi.IS_GAS ? `
+                <div class="mt-6 pt-4 border-t border-emerald-900/8">
+                  <div class="text-[11px] font-bold text-[#647A6E] mb-2 text-center">Akses Cepat Mode Preview Lokal</div>
+                  <div class="grid grid-cols-2 gap-2">
+                    <button type="button" onclick="GVApp.quickFillLogin('admin','admin123')" class="gv-btn-soft !min-h-[38px] !rounded-xl !text-xs">${gvIcon('key', 14)} Admin</button>
+                    <button type="button" onclick="GVApp.quickFillLogin('petugas','petugas123')" class="gv-btn-soft !min-h-[38px] !rounded-xl !text-xs">${gvIcon('sprout', 14)} Petugas</button>
+                  </div>
+                </div>` : ''}
+              ` : `
+                <div class="mb-6">
+                  <h1 class="text-2xl sm:text-3xl font-extrabold text-[#11221A] tracking-tight">Cek Info Tanaman</h1>
+                  <p class="text-xs sm:text-sm text-[#647A6E] mt-1">Lihat informasi publik titik tanam berdasarkan ID pada label QR tanpa perlu login.</p>
+                </div>
+
+                <form onsubmit="GVApp.handlePublicPlantLookup(event)" class="space-y-3.5">
+                  <div class="gv-float-field">
+                    <label for="public-plant-id">ID Titik Tanam</label>
+                    <input id="public-plant-id" type="text" required placeholder="Contoh: GV-A01-0001" />
+                  </div>
+                  <button type="submit" class="gv-btn-primary w-full !rounded-2xl !min-h-[50px] text-sm">
+                    ${gvIcon('search', 16)} Lihat Profil Tanaman
+                  </button>
+                </form>
+                <p class="text-center text-[11px] text-[#7B9488] mt-4">
+                  Atau pindai langsung QR code yang terpasang pada ajir menggunakan kamera HP Anda.
+                </p>
+              `}
+            </div>
+
+            <div class="text-[11px] text-[#8FA499] text-center lg:text-left mt-4">
+              Tim Environment • Sistem Revegetasi Terpadu
+            </div>
           </div>
 
-          <!-- Right Login Form Card -->
-          <div class="gv-card p-7 sm:p-10 flex flex-col justify-center">
-            <h2 class="text-2xl font-extrabold text-[#11221A] mb-1">Masuk Akun</h2>
-            <p class="text-sm text-[#647A6E] mb-6">Gunakan username dan password yang diberikan koordinator tim environment.</p>
+          <!-- RIGHT PANEL: Full-Bleed Forest Photo Card (pexels-lana-kravchenko-25433295-33164661.jpg) -->
+          <div class="lg:col-span-6 order-1 lg:order-2 gv-login-photo min-h-[250px] sm:min-h-[300px] lg:min-h-full p-6 sm:p-8 flex flex-col justify-between text-white"
+               style="background-image: url('pexels-lana-kravchenko-25433295-33164661.jpg');">
+            <!-- Top Badge -->
+            <div class="relative z-10 flex items-center justify-between">
+              <div class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/15 backdrop-blur-md border border-white/20">
+                <div class="w-5 h-5 flex items-center justify-center">${brandLogo()}</div>
+                <span class="text-xs font-bold tracking-wide text-white">Grow Vegetation</span>
+              </div>
+              <span class="px-2.5 py-1 rounded-full bg-black/25 backdrop-blur-sm text-[11px] font-semibold text-emerald-100 border border-white/10">
+                Mobile & Desktop
+              </span>
+            </div>
 
-            <form onsubmit="GVApp.handleLogin(event)" class="space-y-4">
-              <div>
-                <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Username</label>
-                <input id="login-username" type="text" required autocomplete="username" placeholder="Contoh: petugas" class="gv-input" />
-              </div>
-              <div>
-                <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Password</label>
-                <input id="login-password" type="password" required autocomplete="current-password" placeholder="Masukkan password" class="gv-input" />
-              </div>
-              <button id="login-submit-btn" type="submit" class="gv-btn-primary w-full mt-2">
-                Masuk ke Aplikasi
-              </button>
-            </form>
+            <!-- Editorial Headline & Hashtags (Reference Bottom Overlay) -->
+            <div class="relative z-10 mt-auto pt-10">
+              <h2 class="text-2xl sm:text-3xl lg:text-[34px] font-extrabold leading-tight tracking-tight text-white drop-shadow-sm">
+                Setiap titik tanam<br/>
+                punya <span class="gv-brush-accent">Cerita</span>
+              </h2>
+              <p class="text-xs sm:text-sm text-white/80 mt-3 max-w-md leading-relaxed">
+                Dari pendataan bibit, pemetaan batas blok SHP &amp; citra, hingga monitoring pertumbuhan bulanan — semua tercatat transparan dan akurat.
+              </p>
 
-            ${!GVApi.IS_GAS ? `
-            <div class="mt-6 pt-5 border-t border-emerald-900/8">
-              <div class="text-xs font-bold text-[#647A6E] mb-2.5">Akses Cepat Mode Preview Lokal:</div>
-              <div class="grid grid-cols-2 gap-2">
-                <button type="button" onclick="GVApp.quickFillLogin('admin','admin123')" class="gv-btn-soft !min-h-[40px] !text-xs">${gvIcon('key', 15)} Admin (admin)</button>
-                <button type="button" onclick="GVApp.quickFillLogin('petugas','petugas123')" class="gv-btn-soft !min-h-[40px] !text-xs">${gvIcon('sprout', 15)} Petugas (petugas)</button>
+              <div class="mt-5 pt-4 border-t border-white/15">
+                <div class="text-[11px] font-semibold text-white/75 flex items-center gap-1.5 mb-2.5">
+                  <span class="w-4 h-4 rounded-full bg-emerald-500 text-white inline-flex items-center justify-center">${gvIcon('sprout', 10)}</span>
+                  Reclamation Monitoring
+                </div>
+                <div class="flex flex-wrap gap-2 text-[11px] font-semibold text-white/95">
+                  <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/12 backdrop-blur-sm border border-white/15">
+                    <span class="w-4 h-4 rounded-full bg-sky-500 text-white inline-flex items-center justify-center text-[10px] font-extrabold">#</span> Revegetasi
+                  </span>
+                  <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/12 backdrop-blur-sm border border-white/15">
+                    <span class="w-4 h-4 rounded-full bg-emerald-500 text-white inline-flex items-center justify-center text-[10px] font-extrabold">#</span> Survival Rate
+                  </span>
+                  <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/12 backdrop-blur-sm border border-white/15">
+                    <span class="w-4 h-4 rounded-full bg-amber-400 text-[#11221A] inline-flex items-center justify-center text-[10px] font-extrabold">#</span> GIS &amp; QR
+                  </span>
+                </div>
               </div>
-              <button type="button" onclick="GVApp.openPlant('GV-A01-0001')" class="w-full mt-2.5 text-xs font-semibold text-[#2FA36B] hover:underline">
-                Atau coba lihat halaman publik hasil scan QR (GV-A01-0001) →
-              </button>
-            </div>` : ''}
+            </div>
           </div>
+
         </div>
       </div>`;
   }
@@ -2296,21 +2757,33 @@ window.addEventListener('error', function(e) {
 
   /* ==================== 9. PETA LOKASI & BATAS BLOK (PRD 4.11) ==================== */
   function renderMapView() {
+    const activeMaps = (state.basemaps || []).filter(b => b.aktif);
+    const isAdmin = state.user && state.user.role === 'Admin';
     return `
       <div class="space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 class="text-2xl font-extrabold text-[#11221A]">Peta Lokasi & Batas Blok</h2>
-            <p class="text-xs text-[#647A6E]">Gunakan tombol GPS untuk mengetahui posisi Anda terhadap poligon blok SHP</p>
+            <h2 class="text-2xl font-extrabold text-[#11221A]">Peta Lokasi &amp; Batas Blok</h2>
+            <p class="text-xs text-[#647A6E]">Gunakan tombol GPS untuk melihat posisi terhadap poligon blok SHP &amp; peta citra KMZ/PDF</p>
           </div>
-          <div class="flex gap-2">
+          <div class="flex flex-wrap gap-2">
             <button onclick="GVApp.locateUserOnFullMap()" class="gv-btn-primary !min-h-[42px]">${gvIcon('pin', 17)} Cek Posisi Saya</button>
+            ${activeMaps.length ? `<button onclick="GVApp.zoomToBasemaps()" class="gv-btn-soft !min-h-[42px]">${gvIcon('layers', 16)} Zoom ke Citra</button>` : ''}
+            ${isAdmin ? `<button onclick="GVApp.openAdminBasemapTab()" class="gv-btn-soft !min-h-[42px]">${gvIcon('upload', 16)} Upload KMZ/PDF</button>` : ''}
             <button onclick="GVApp.navigate('add-plant')" class="gv-btn-soft !min-h-[42px]">${gvIcon('plus', 17)} Tambah Titik</button>
           </div>
         </div>
 
-        <div id="map-position-banner" class="gv-card p-4 flex flex-wrap items-center justify-between gap-2 text-sm">
-          <span class="text-[#4A6357] font-semibold">Menampilkan ${state.boundaries.length} poligon batas blok. Klik "Cek Posisi Saya" untuk aktivasi GPS.</span>
+        <div id="map-position-banner" class="gv-card p-4 flex flex-wrap items-center justify-between gap-3 text-sm">
+          <span class="text-[#4A6357] font-semibold">
+            Menampilkan ${state.boundaries.length} poligon blok${activeMaps.length ? ' &amp; ' + activeMaps.length + ' peta citra/dasar aktif' : ''}. Klik "Cek Posisi Saya" untuk GPS.
+          </span>
+          ${activeMaps.length ? `
+            <div class="flex items-center gap-2 text-xs font-bold text-[#154D34]">
+              <span>Opasitas Citra:</span>
+              <input type="range" min="15" max="100" value="${Math.round(state.basemapOpacity * 100)}" oninput="GVApp.setFullMapBasemapOpacity(this.value)" class="w-24 accent-[#154D34]" />
+              <span id="map-opacity-val">${Math.round(state.basemapOpacity * 100)}%</span>
+            </div>` : ''}
         </div>
 
         <div class="gv-card p-2 sm:p-3">
@@ -2326,11 +2799,12 @@ window.addEventListener('error', function(e) {
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 class="text-2xl font-extrabold text-[#11221A]">Panel Admin</h2>
-            <p class="text-xs text-[#647A6E]">Kelola pengguna, master blok & SHP, master jenis, koreksi data, dan log audit</p>
+            <p class="text-xs text-[#647A6E]">Kelola pengguna, master blok &amp; SHP, peta citra KMZ/PDF, jenis, koreksi data, dan log audit</p>
           </div>
           <div class="gv-pill-switch overflow-x-auto max-w-full">
             <button class="${state.adminTab === 'users' ? 'active' : ''}" onclick="GVApp.setAdminTab('users')">Akun</button>
-            <button class="${state.adminTab === 'blok' ? 'active' : ''}" onclick="GVApp.setAdminTab('blok')">Blok & SHP</button>
+            <button class="${state.adminTab === 'blok' ? 'active' : ''}" onclick="GVApp.setAdminTab('blok')">Blok &amp; SHP</button>
+            <button class="${state.adminTab === 'basemap' ? 'active' : ''}" onclick="GVApp.setAdminTab('basemap')">Peta Dasar</button>
             <button class="${state.adminTab === 'jenis' ? 'active' : ''}" onclick="GVApp.setAdminTab('jenis')">Jenis</button>
             <button class="${state.adminTab === 'koreksi' ? 'active' : ''}" onclick="GVApp.setAdminTab('koreksi')">Koreksi</button>
             <button class="${state.adminTab === 'audit' ? 'active' : ''}" onclick="GVApp.setAdminTab('audit')">Audit</button>
@@ -2339,9 +2813,142 @@ window.addEventListener('error', function(e) {
 
         ${state.adminTab === 'users' ? renderAdminUsersTab() :
           state.adminTab === 'blok' ? renderAdminBlokTab() :
+          state.adminTab === 'basemap' ? renderAdminBasemapTab() :
           state.adminTab === 'jenis' ? renderAdminJenisTab() :
           state.adminTab === 'koreksi' ? renderAdminKoreksiTab() :
           renderAdminAuditTab()}
+      </div>`;
+  }
+
+  function renderAdminBasemapTab() {
+    const pv = state.basemapPreview;
+    return `
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div class="lg:col-span-5 gv-card p-6 space-y-4 h-fit">
+          <div>
+            <h3 class="text-base font-extrabold text-[#11221A] flex items-center gap-2">
+              <span class="text-[#154D34]">${gvIcon('layers', 18)}</span> Unggah Peta Citra / Dasar (KMZ / PDF)
+            </h3>
+            <p class="text-xs text-[#647A6E] mt-1">
+              Mendukung <code>.kmz</code> / <code>.kml</code> (GroundOverlay citra drone/Google Earth atau vektor) serta <code>.pdf</code> (GeoPDF otomatis atau peta PDF biasa dengan kalibrasi batas). Maks. 25 MB.
+            </p>
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold text-[#4A6357] mb-1.5">Pilih File Peta (.kmz, .kml, .pdf)</label>
+            <input id="bm-file-input" type="file" accept=".kmz,.kml,.pdf" onchange="GVApp.handleBasemapFileSelect(this)" class="gv-input !py-2.5" />
+          </div>
+
+          ${pv ? `
+          <form onsubmit="GVApp.handleSaveBasemap(event)" class="p-4 rounded-2xl bg-[#F2F8F4] border border-emerald-900/8 space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-bold text-[#154D34]">✓ ${esc(pv.info)}</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#154D34] text-white">${esc(pv.tipe)}</span>
+            </div>
+
+            ${pv.tipe === 'PDF_IMAGE' && pv.numPages > 1 ? `
+              <div class="flex items-center gap-2 text-xs">
+                <label class="font-bold text-[#4A6357]">Halaman PDF:</label>
+                <select onchange="GVApp.handleBasemapPdfPageChange(this.value)" class="gv-input !min-h-[36px] !py-1 !w-28 !bg-white">
+                  ${Array.from({ length: pv.numPages }, (_, idx) => `<option value="${idx + 1}" ${pv.pageNum === idx + 1 ? 'selected' : ''}>Hal. ${idx + 1}</option>`).join('')}
+                </select>
+              </div>` : ''}
+
+            <div>
+              <label class="block text-xs font-bold text-[#4A6357] mb-1">Nama Peta *</label>
+              <input id="bm-nama" type="text" required value="${esc(pv.namaPeta)}" class="gv-input !min-h-[42px] !bg-white" />
+            </div>
+
+            ${pv.tipe !== 'KMZ_VECTOR' ? `
+              <div class="space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="text-xs font-bold text-[#4A6357]">Batas Koordinat (WGS84)</span>
+                  <select onchange="GVApp.applyBlockBoundsToBasemap(this.value)" class="gv-input !w-auto !min-h-[34px] !py-1 !text-xs !bg-white">
+                    <option value="">Sesuaikan batas dari Blok...</option>
+                    ${state.boundaries.map(b => `<option value="${esc(b.kodeBlok)}">Batas Blok ${esc(b.kodeBlok)}</option>`).join('')}
+                  </select>
+                </div>
+                ${!pv.hasGeoBounds ? `<div class="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1.5 rounded-xl">Koordinat georeferensi tidak terdeteksi otomatis. Pilih batas Blok di atas atau isi South/West/North/East manual.</div>` : ''}
+                <div class="grid grid-cols-2 gap-2">
+                  <div>
+                    <label class="block text-[10px] font-bold text-[#647A6E]">North (Lat Atas)</label>
+                    <input id="bm-north" type="number" step="any" required value="${pv.north}" oninput="GVApp.updateBasemapPreviewBounds()" class="gv-input !min-h-[38px] !text-xs !bg-white" />
+                  </div>
+                  <div>
+                    <label class="block text-[10px] font-bold text-[#647A6E]">South (Lat Bawah)</label>
+                    <input id="bm-south" type="number" step="any" required value="${pv.south}" oninput="GVApp.updateBasemapPreviewBounds()" class="gv-input !min-h-[38px] !text-xs !bg-white" />
+                  </div>
+                  <div>
+                    <label class="block text-[10px] font-bold text-[#647A6E]">West (Lng Kiri)</label>
+                    <input id="bm-west" type="number" step="any" required value="${pv.west}" oninput="GVApp.updateBasemapPreviewBounds()" class="gv-input !min-h-[38px] !text-xs !bg-white" />
+                  </div>
+                  <div>
+                    <label class="block text-[10px] font-bold text-[#647A6E]">East (Lng Kanan)</label>
+                    <input id="bm-east" type="number" step="any" required value="${pv.east}" oninput="GVApp.updateBasemapPreviewBounds()" class="gv-input !min-h-[38px] !text-xs !bg-white" />
+                  </div>
+                </div>
+              </div>` : ''}
+
+            <div>
+              <label class="block text-xs font-bold text-[#4A6357] mb-1">Opasitas Default: <span id="bm-op-label">85%</span></label>
+              <input id="bm-opacity" type="range" min="15" max="100" value="85" oninput="document.getElementById('bm-op-label').textContent=this.value+'%'; GVApp.updateBasemapPreviewBounds()" class="w-full accent-[#154D34]" />
+            </div>
+
+            <div id="basemap-preview-map" class="w-full h-52 rounded-xl border border-emerald-900/10"></div>
+
+            <input id="bm-ket" type="text" placeholder="Keterangan (mis. Foto Udara Drone Okt 2026)" class="gv-input !min-h-[42px] !bg-white" />
+
+            <div class="flex gap-2">
+              <button id="bm-save-btn" type="submit" class="gv-btn-primary flex-1">${gvIcon('upload', 16)} Simpan Peta Dasar</button>
+              <button type="button" onclick="GVApp.clearBasemapPreview()" class="gv-btn-soft">Batal</button>
+            </div>
+          </form>` : ''}
+        </div>
+
+        <div class="lg:col-span-7 gv-card p-6 overflow-x-auto">
+          <div class="flex items-center justify-between gap-2 mb-4">
+            <h3 class="text-base font-extrabold text-[#11221A]">Daftar Peta Citra &amp; Peta Dasar (${state.basemaps.length})</h3>
+            <button onclick="GVApp.navigate('map')" class="text-xs font-bold text-[#2FA36B] hover:underline">Lihat di Peta Lokasi →</button>
+          </div>
+          ${state.basemaps.length === 0 ? `
+            <div class="py-12 text-center">
+              <div class="w-12 h-12 mx-auto mb-3 rounded-2xl bg-[#E5F4EB] text-[#154D34] flex items-center justify-center">${gvIcon('layers', 22)}</div>
+              <div class="text-sm font-bold text-[#11221A]">Belum ada peta citra / peta dasar</div>
+              <p class="text-xs text-[#647A6E] mt-1">Unggah file KMZ atau PDF di sebelah kiri agar tampil sebagai overlay di seluruh peta aplikasi.</p>
+            </div>` : `
+            <table class="w-full text-left text-xs sm:text-sm">
+              <thead>
+                <tr class="text-[#647A6E] border-b border-emerald-900/10">
+                  <th class="py-2">Nama Peta</th><th class="py-2">Format</th><th class="py-2">Status</th><th class="py-2 text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-emerald-900/6">
+                ${state.basemaps.map(b => `
+                  <tr>
+                    <td class="py-3">
+                      <div class="font-extrabold text-[#11221A]">${esc(b.namaPeta)}</div>
+                      <div class="text-[11px] text-[#647A6E]">${esc(b.keterangan || (b.diunggahOleh ? 'Oleh ' + b.diunggahOleh : ''))}</div>
+                    </td>
+                    <td class="py-3">
+                      <span class="px-2 py-0.5 rounded-lg bg-[#E5F4EB] text-[#154D34] font-bold text-[11px]">${b.tipe === 'PDF_IMAGE' ? 'PDF Citra' : b.tipe === 'KMZ_VECTOR' ? 'KMZ Vektor' : 'KMZ Citra'}</span>
+                    </td>
+                    <td class="py-3">
+                      ${b.aktif ? '<span class="text-emerald-700 font-bold">Aktif</span>' : '<span class="text-[#7B9488] font-semibold">Nonaktif</span>'}
+                    </td>
+                    <td class="py-3 text-right whitespace-nowrap">
+                      <div class="inline-flex items-center gap-1.5">
+                        <button type="button" onclick="GVApp.toggleBasemapActive('${esc(b.idPeta)}', ${!b.aktif})" class="px-2.5 py-1 rounded-xl bg-[#E5F4EB] hover:bg-[#D5ECDF] text-[#154D34] text-xs font-bold transition">
+                          ${b.aktif ? 'Nonaktifkan' : 'Aktifkan'}
+                        </button>
+                        <button type="button" onclick="GVApp.confirmDeleteBasemap('${esc(b.idPeta)}')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold transition">
+                          ${gvIcon('trash', 13)} Hapus
+                        </button>
+                      </div>
+                    </td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>`}
+        </div>
       </div>`;
   }
 
@@ -2387,19 +2994,26 @@ window.addEventListener('error', function(e) {
   }
 
   function renderAdminBlokTab() {
+    const editBlok = state.editingBlokKode ? state.bloks.find(b => b.kodeBlok === state.editingBlokKode) : null;
     return `
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div class="lg:col-span-5 space-y-5">
-          <form onsubmit="GVApp.handleAdminSaveBlok(event)" class="gv-card p-6 space-y-3">
-            <h3 class="text-base font-extrabold text-[#11221A]">Tambah / Edit Master Blok</h3>
-            <div class="grid grid-cols-2 gap-3">
-              <input id="abk-kode" type="text" required placeholder="Kode (mis. A01)" class="gv-input" />
-              <input id="abk-luas" type="number" step="0.01" placeholder="Luas (Ha)" class="gv-input" />
+          <form id="admin-blok-form" onsubmit="GVApp.handleAdminSaveBlok(event)" class="gv-card p-6 space-y-3 ${editBlok ? 'ring-2 ring-[#2FA36B]' : ''}">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-base font-extrabold text-[#11221A]">${editBlok ? 'Edit Master Blok: ' + esc(editBlok.kodeBlok) : 'Tambah / Edit Master Blok'}</h3>
+              ${editBlok ? `<button type="button" onclick="GVApp.cancelEditBlok()" class="text-xs font-bold text-[#647A6E] hover:text-[#11221A] underline">Batal</button>` : ''}
             </div>
-            <input id="abk-nama" type="text" required placeholder="Nama Blok" class="gv-input" />
-            <input id="abk-target" type="number" placeholder="Target Jumlah Titik" class="gv-input" />
-            <input id="abk-ket" type="text" placeholder="Keterangan" class="gv-input" />
-            <button type="submit" class="gv-btn-primary w-full">Simpan Blok</button>
+            <div class="grid grid-cols-2 gap-3">
+              <input id="abk-kode" type="text" required placeholder="Kode (mis. A01)" value="${esc(editBlok ? editBlok.kodeBlok : '')}" ${editBlok ? 'readonly class="gv-input !bg-[#EAF3ED] text-[#4A6357] cursor-not-allowed"' : 'class="gv-input"'} />
+              <input id="abk-luas" type="number" step="0.01" placeholder="Luas (Ha)" value="${editBlok ? editBlok.luasHa : ''}" class="gv-input" />
+            </div>
+            <input id="abk-nama" type="text" required placeholder="Nama Blok" value="${esc(editBlok ? editBlok.namaBlok : '')}" class="gv-input" />
+            <input id="abk-target" type="number" placeholder="Target Jumlah Titik" value="${editBlok ? editBlok.targetJumlahTitik : ''}" class="gv-input" />
+            <input id="abk-ket" type="text" placeholder="Keterangan" value="${esc(editBlok ? editBlok.keterangan : '')}" class="gv-input" />
+            <div class="flex gap-2">
+              <button type="submit" class="gv-btn-primary flex-1">${editBlok ? 'Perbarui Blok' : 'Simpan Blok'}</button>
+              ${editBlok ? `<button type="button" onclick="GVApp.cancelEditBlok()" class="gv-btn-soft">Batal</button>` : ''}
+            </div>
           </form>
 
           <!-- UNGGAH SHP BATAS BLOK (PRD 4.11) -->
@@ -2446,16 +3060,21 @@ window.addEventListener('error', function(e) {
             </thead>
             <tbody class="divide-y divide-emerald-900/6">
               ${state.bloks.map(b => `
-                <tr>
+                <tr class="${state.editingBlokKode === b.kodeBlok ? 'bg-[#EBF6EF]' : ''}">
                   <td class="py-3 font-extrabold text-[#154D34]">${esc(b.kodeBlok)}</td>
                   <td class="py-3">${esc(b.namaBlok)}</td>
                   <td class="py-3">${b.luasHa} Ha</td>
                   <td class="py-3">${b.targetJumlahTitik}</td>
                   <td class="py-3">${b.geoJsonFileId ? '<span class="px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">✓ Tersedia</span>' : '<span class="text-[#7B9488]">Belum</span>'}</td>
-                  <td class="py-3 text-right">
-                    <button type="button" onclick="GVApp.confirmDeleteBlok('${esc(b.kodeBlok)}')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold transition" title="Hapus Blok">
-                      ${gvIcon('trash', 13)} Hapus
-                    </button>
+                  <td class="py-3 text-right whitespace-nowrap">
+                    <div class="inline-flex items-center gap-1.5">
+                      <button type="button" onclick="GVApp.startEditBlok('${esc(b.kodeBlok)}')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-[#E5F4EB] hover:bg-[#D5ECDF] text-[#154D34] text-xs font-bold transition" title="Edit Blok">
+                        ${gvIcon('edit', 13)} Edit
+                      </button>
+                      <button type="button" onclick="GVApp.confirmDeleteBlok('${esc(b.kodeBlok)}')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold transition" title="Hapus Blok">
+                        ${gvIcon('trash', 13)} Hapus
+                      </button>
+                    </div>
                   </td>
                 </tr>`).join('')}
             </tbody>
@@ -2465,15 +3084,22 @@ window.addEventListener('error', function(e) {
   }
 
   function renderAdminJenisTab() {
+    const editJenis = state.editingJenisKode ? state.jenisList.find(j => j.kodeJenis === state.editingJenisKode) : null;
     return `
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <form onsubmit="GVApp.handleAdminSaveJenis(event)" class="lg:col-span-4 gv-card p-6 space-y-3 h-fit">
-          <h3 class="text-base font-extrabold text-[#11221A]">Tambah / Edit Jenis</h3>
-          <input id="aj-kode" type="text" required placeholder="Kode (mis. SGN)" class="gv-input" />
-          <input id="aj-lokal" type="text" required placeholder="Nama Lokal (mis. Sengon)" class="gv-input" />
-          <input id="aj-latin" type="text" placeholder="Nama Latin" class="gv-input" />
-          <input id="aj-ket" type="text" placeholder="Keterangan" class="gv-input" />
-          <button type="submit" class="gv-btn-primary w-full">Simpan Jenis</button>
+        <form id="admin-jenis-form" onsubmit="GVApp.handleAdminSaveJenis(event)" class="lg:col-span-4 gv-card p-6 space-y-3 h-fit ${editJenis ? 'ring-2 ring-[#2FA36B]' : ''}">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-base font-extrabold text-[#11221A]">${editJenis ? 'Edit Jenis: ' + esc(editJenis.kodeJenis) : 'Tambah / Edit Jenis'}</h3>
+            ${editJenis ? `<button type="button" onclick="GVApp.cancelEditJenis()" class="text-xs font-bold text-[#647A6E] hover:text-[#11221A] underline">Batal</button>` : ''}
+          </div>
+          <input id="aj-kode" type="text" required placeholder="Kode (mis. SGN)" value="${esc(editJenis ? editJenis.kodeJenis : '')}" ${editJenis ? 'readonly class="gv-input !bg-[#EAF3ED] text-[#4A6357] cursor-not-allowed"' : 'class="gv-input"'} />
+          <input id="aj-lokal" type="text" required placeholder="Nama Lokal (mis. Sengon)" value="${esc(editJenis ? editJenis.namaLokal : '')}" class="gv-input" />
+          <input id="aj-latin" type="text" placeholder="Nama Latin" value="${esc(editJenis ? editJenis.namaLatin : '')}" class="gv-input" />
+          <input id="aj-ket" type="text" placeholder="Keterangan" value="${esc(editJenis ? editJenis.keterangan : '')}" class="gv-input" />
+          <div class="flex gap-2">
+            <button type="submit" class="gv-btn-primary flex-1">${editJenis ? 'Perbarui Jenis' : 'Simpan Jenis'}</button>
+            ${editJenis ? `<button type="button" onclick="GVApp.cancelEditJenis()" class="gv-btn-soft">Batal</button>` : ''}
+          </div>
         </form>
         <div class="lg:col-span-8 gv-card p-6 overflow-x-auto">
           <h3 class="text-base font-extrabold text-[#11221A] mb-4">Master Jenis Tanaman (${state.jenisList.length})</h3>
@@ -2485,15 +3111,20 @@ window.addEventListener('error', function(e) {
             </thead>
             <tbody class="divide-y divide-emerald-900/6">
               ${state.jenisList.map(j => `
-                <tr>
+                <tr class="${state.editingJenisKode === j.kodeJenis ? 'bg-[#EBF6EF]' : ''}">
                   <td class="py-3 font-extrabold text-[#154D34]">${esc(j.kodeJenis)}</td>
                   <td class="py-3 font-bold">${esc(j.namaLokal)}</td>
                   <td class="py-3 italic text-[#4A6357]">${esc(j.namaLatin)}</td>
                   <td class="py-3 text-[#647A6E]">${esc(j.keterangan)}</td>
-                  <td class="py-3 text-right">
-                    <button type="button" onclick="GVApp.confirmDeleteJenis('${esc(j.kodeJenis)}')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold transition" title="Hapus Jenis">
-                      ${gvIcon('trash', 13)} Hapus
-                    </button>
+                  <td class="py-3 text-right whitespace-nowrap">
+                    <div class="inline-flex items-center gap-1.5">
+                      <button type="button" onclick="GVApp.startEditJenis('${esc(j.kodeJenis)}')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-[#E5F4EB] hover:bg-[#D5ECDF] text-[#154D34] text-xs font-bold transition" title="Edit Jenis">
+                        ${gvIcon('edit', 13)} Edit
+                      </button>
+                      <button type="button" onclick="GVApp.confirmDeleteJenis('${esc(j.kodeJenis)}')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold transition" title="Hapus Jenis">
+                        ${gvIcon('trash', 13)} Hapus
+                      </button>
+                    </div>
                   </td>
                 </tr>`).join('')}
             </tbody>
@@ -2563,10 +3194,16 @@ window.addEventListener('error', function(e) {
   let fullMap = null;
   let fullUserMarker = null;
   let fullUserCircle = null;
+  let fullMapBasemapLayers = [];
+  let fullMapBasemapBounds = null;
+  let basemapPreviewMap = null;
+  let basemapPreviewOverlay = null;
+  let basemapSourceFile = null;
 
   function initPlantMiniMap(plant) {
     const map = GVMapShp.createLeafletMap('plant-mini-map', [plant.lat, plant.lng], 16);
     if (!map) return;
+    GVMapShp.renderBasemapOverlays(map, state.basemaps, state.basemapOpacity);
     GVMapShp.renderBlockPolygons(map, state.boundaries, plant.kodeBlok);
     L.marker([plant.lat, plant.lng]).addTo(map).bindPopup('<strong>' + esc(plant.idTanaman) + '</strong>').openPopup();
   }
@@ -2576,8 +3213,10 @@ window.addEventListener('error', function(e) {
     const center = firstBlok && firstBlok.pusatLat ? [firstBlok.pusatLat, firstBlok.pusatLng] : [-1.239, 116.855];
     addPlantMap = GVMapShp.createLeafletMap('add-plant-map', center, 15);
     if (!addPlantMap) return;
+    const bm = GVMapShp.renderBasemapOverlays(addPlantMap, state.basemaps, state.basemapOpacity);
     const grp = GVMapShp.renderBlockPolygons(addPlantMap, state.boundaries);
     if (grp && grp.getBounds().isValid()) addPlantMap.fitBounds(grp.getBounds().pad(0.15));
+    else if (bm && bm.bounds) addPlantMap.fitBounds(bm.bounds.pad(0.1));
 
     addPlantMap.on('click', (e) => {
       setAddPlantMarker(e.latlng.lat.toFixed(6), e.latlng.lng.toFixed(6));
@@ -2625,8 +3264,52 @@ window.addEventListener('error', function(e) {
   function initFullLocationMap() {
     fullMap = GVMapShp.createLeafletMap('full-location-map', [-1.239, 116.855], 15);
     if (!fullMap) return;
+    const bm = GVMapShp.renderBasemapOverlays(fullMap, state.basemaps, state.basemapOpacity);
+    fullMapBasemapLayers = bm.layers || [];
+    fullMapBasemapBounds = bm.bounds || null;
     const grp = GVMapShp.renderBlockPolygons(fullMap, state.boundaries);
     if (grp && grp.getBounds().isValid()) fullMap.fitBounds(grp.getBounds().pad(0.15));
+    else if (fullMapBasemapBounds) fullMap.fitBounds(fullMapBasemapBounds.pad(0.1));
+  }
+
+  function initBasemapPreviewMap() {
+    const pv = state.basemapPreview;
+    if (!pv) return;
+    const map = GVMapShp.createLeafletMap('basemap-preview-map', [-1.239, 116.855], 14);
+    if (!map) return;
+    basemapPreviewMap = map;
+    basemapPreviewOverlay = null;
+    const grp = GVMapShp.renderBlockPolygons(map, state.boundaries);
+    if (grp && grp.getBounds().isValid()) map.fitBounds(grp.getBounds().pad(0.15));
+    drawBasemapPreviewLayer();
+  }
+
+  function drawBasemapPreviewLayer() {
+    const pv = state.basemapPreview;
+    if (!basemapPreviewMap || !pv) return;
+    if (basemapPreviewOverlay) {
+      basemapPreviewMap.removeLayer(basemapPreviewOverlay);
+      basemapPreviewOverlay = null;
+    }
+    const op = Number((document.getElementById('bm-opacity') || {}).value || 85) / 100;
+    if (pv.tipe === 'KMZ_VECTOR' && pv.geoJson) {
+      basemapPreviewOverlay = L.geoJSON(pv.geoJson, {
+        style: { color: '#0284C7', weight: 2.5, fillColor: '#38BDF8', fillOpacity: Math.min(0.35, op * 0.35) }
+      }).addTo(basemapPreviewMap);
+      if (basemapPreviewOverlay.getBounds().isValid()) {
+        basemapPreviewMap.fitBounds(basemapPreviewOverlay.getBounds().pad(0.12));
+      }
+      return;
+    }
+    const s = parseFloat((document.getElementById('bm-south') || {}).value);
+    const w = parseFloat((document.getElementById('bm-west') || {}).value);
+    const n = parseFloat((document.getElementById('bm-north') || {}).value);
+    const e = parseFloat((document.getElementById('bm-east') || {}).value);
+    if (![s, w, n, e].some(isNaN) && s < n && w < e && pv.imageBase64) {
+      const bnd = [[s, w], [n, e]];
+      basemapPreviewOverlay = L.imageOverlay(pv.imageBase64, bnd, { opacity: op }).addTo(basemapPreviewMap);
+      basemapPreviewMap.fitBounds(bnd, { padding: [16, 16] });
+    }
   }
 
   /* ==================== QR PROGRESSIVE RENDERER ==================== */
@@ -2681,8 +3364,31 @@ window.addEventListener('error', function(e) {
       document.getElementById('login-password').value = p;
     },
 
+    setLoginTab(tab) {
+      state.loginTab = tab;
+      render();
+    },
+
+    toggleLoginPassword() {
+      const uVal = (document.getElementById('login-username') || {}).value || '';
+      const pVal = (document.getElementById('login-password') || {}).value || '';
+      state.showLoginPassword = !state.showLoginPassword;
+      render();
+      const uEl = document.getElementById('login-username');
+      const pEl = document.getElementById('login-password');
+      if (uEl) uEl.value = uVal;
+      if (pEl) pEl.value = pVal;
+    },
+
+    handlePublicPlantLookup(e) {
+      e.preventDefault();
+      const val = (document.getElementById('public-plant-id') || {}).value || '';
+      if (val.trim()) openPlant(val.trim());
+    },
+
     loginFromPlant(plantId) {
       state.pendingRedirectPlantId = plantId;
+      state.loginTab = 'login';
       state.view = 'login';
       render();
     },
@@ -2699,7 +3405,7 @@ window.addEventListener('error', function(e) {
         if (!res.ok) {
           toast(res.error || 'Login gagal.', 'error');
           btn.disabled = false;
-          btn.textContent = 'Masuk ke Aplikasi';
+          btn.textContent = 'Masuk';
           return;
         }
         state.token = res.token;
@@ -2720,7 +3426,7 @@ window.addEventListener('error', function(e) {
       } catch (err) {
         toast(err.message, 'error');
         btn.disabled = false;
-        btn.textContent = 'Masuk ke Aplikasi';
+        btn.textContent = 'Masuk';
       }
     },
 
@@ -2993,7 +3699,28 @@ window.addEventListener('error', function(e) {
     clearQrSelection() { state.qrSelectedIds = []; render(); setTimeout(renderQrGridCodes, 80); },
     setQrCols(val) { state.qrCols = parseInt(val, 10) || 3; render(); setTimeout(renderQrGridCodes, 80); },
 
-    /* Full Map GPS */
+    /* Full Map GPS & Basemap Controls */
+    setFullMapBasemapOpacity(val) {
+      const op = Math.min(1, Math.max(0.1, Number(val) / 100));
+      state.basemapOpacity = op;
+      const lbl = document.getElementById('map-opacity-val');
+      if (lbl) lbl.textContent = Math.round(op * 100) + '%';
+      fullMapBasemapLayers.forEach(item => {
+        if (item.layer && typeof item.layer.setOpacity === 'function') item.layer.setOpacity(op);
+        else if (item.layer && typeof item.layer.setStyle === 'function') item.layer.setStyle({ fillOpacity: Math.min(0.35, op * 0.3), opacity: op });
+      });
+    },
+    zoomToBasemaps() {
+      if (fullMap && fullMapBasemapBounds && fullMapBasemapBounds.isValid()) {
+        fullMap.fitBounds(fullMapBasemapBounds.pad(0.08));
+      } else {
+        toast('Tidak ada batas peta citra aktif untuk di-zoom.', 'info');
+      }
+    },
+    async openAdminBasemapTab() {
+      state.adminTab = 'basemap';
+      await navigate('admin');
+    },
     async locateUserOnFullMap() {
       try {
         const pos = await GVMapShp.getCurrentPosition();
@@ -3052,9 +3779,20 @@ window.addEventListener('error', function(e) {
         render();
       } catch (err) { toast(err.message, 'error'); }
     },
+    startEditBlok(kodeBlok) {
+      state.editingBlokKode = kodeBlok;
+      render();
+      const f = document.getElementById('admin-blok-form');
+      if (f) f.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    },
+    cancelEditBlok() {
+      state.editingBlokKode = '';
+      render();
+    },
     async handleAdminSaveBlok(e) {
       e.preventDefault();
       try {
+        const isEdit = !!state.editingBlokKode;
         await GVApi.call('apiAdminSaveBlok', state.token, {
           kodeBlok: document.getElementById('abk-kode').value,
           namaBlok: document.getElementById('abk-nama').value,
@@ -3062,7 +3800,8 @@ window.addEventListener('error', function(e) {
           targetJumlahTitik: document.getElementById('abk-target').value,
           keterangan: document.getElementById('abk-ket').value
         });
-        toast('Master blok tersimpan.', 'success');
+        state.editingBlokKode = '';
+        toast(isEdit ? 'Master blok diperbarui.' : 'Master blok tersimpan.', 'success');
         await loadBootstrap();
         render();
       } catch (err) { toast(err.message, 'error'); }
@@ -3073,21 +3812,34 @@ window.addEventListener('error', function(e) {
       if (!confirm('Hapus master blok "' + label + '"? Aksi ini tercatat di Log Audit.')) return;
       try {
         await GVApi.call('apiAdminDeleteBlok', state.token, kodeBlok);
+        if (state.editingBlokKode === kodeBlok) state.editingBlokKode = '';
         toast('Master blok ' + kodeBlok + ' berhasil dihapus.', 'info');
         await Promise.all([loadBootstrap(), loadBoundaries()]);
         render();
       } catch (err) { toast(err.message, 'error'); }
     },
+    startEditJenis(kodeJenis) {
+      state.editingJenisKode = kodeJenis;
+      render();
+      const f = document.getElementById('admin-jenis-form');
+      if (f) f.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    },
+    cancelEditJenis() {
+      state.editingJenisKode = '';
+      render();
+    },
     async handleAdminSaveJenis(e) {
       e.preventDefault();
       try {
+        const isEdit = !!state.editingJenisKode;
         await GVApi.call('apiAdminSaveJenis', state.token, {
           kodeJenis: document.getElementById('aj-kode').value,
           namaLokal: document.getElementById('aj-lokal').value,
           namaLatin: document.getElementById('aj-latin').value,
           keterangan: document.getElementById('aj-ket').value
         });
-        toast('Master jenis tersimpan.', 'success');
+        state.editingJenisKode = '';
+        toast(isEdit ? 'Master jenis diperbarui.' : 'Master jenis tersimpan.', 'success');
         await loadBootstrap();
         render();
       } catch (err) { toast(err.message, 'error'); }
@@ -3098,8 +3850,130 @@ window.addEventListener('error', function(e) {
       if (!confirm('Hapus master jenis "' + label + '"? Aksi ini tercatat di Log Audit.')) return;
       try {
         await GVApi.call('apiAdminDeleteJenis', state.token, kodeJenis);
+        if (state.editingJenisKode === kodeJenis) state.editingJenisKode = '';
         toast('Master jenis ' + kodeJenis + ' berhasil dihapus.', 'info');
         await loadBootstrap();
+        render();
+      } catch (err) { toast(err.message, 'error'); }
+    },
+
+    /* Basemap KMZ & PDF Upload Handlers */
+    async handleBasemapFileSelect(input) {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      basemapSourceFile = file;
+      try {
+        toast('Memproses file peta ' + file.name + '...', 'info');
+        let parsed;
+        if (/\.pdf$/i.test(file.name)) {
+          parsed = await GVMapShp.parsePdfMapFile(file, 1);
+        } else if (/\.(kmz|kml)$/i.test(file.name)) {
+          parsed = await GVMapShp.parseKmzFile(file);
+        } else {
+          throw new Error('Format file tidak didukung. Gunakan .kmz, .kml, atau .pdf.');
+        }
+        state.basemapPreview = parsed;
+        render();
+        setTimeout(initBasemapPreviewMap, 120);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    },
+    async handleBasemapPdfPageChange(pageNum) {
+      if (!basemapSourceFile) return;
+      try {
+        toast('Merender halaman ' + pageNum + '...', 'info');
+        const parsed = await GVMapShp.parsePdfMapFile(basemapSourceFile, parseInt(pageNum, 10) || 1);
+        const prev = state.basemapPreview || {};
+        if (!parsed.hasGeoBounds && prev.south !== '' && prev.north !== '') {
+          parsed.south = prev.south; parsed.west = prev.west;
+          parsed.north = prev.north; parsed.east = prev.east;
+        }
+        state.basemapPreview = parsed;
+        render();
+        setTimeout(initBasemapPreviewMap, 120);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    },
+    applyBlockBoundsToBasemap(kodeBlok) {
+      if (!kodeBlok || !state.basemapPreview) return;
+      const bound = state.boundaries.find(b => b.kodeBlok === kodeBlok);
+      if (!bound || !bound.geoJson) {
+        toast('Poligon batas SHP untuk Blok ' + kodeBlok + ' belum tersedia.', 'warning');
+        return;
+      }
+      const box = GVMapShp.computeGeoBounds(bound.geoJson);
+      if (!box) return;
+      state.basemapPreview.south = box.south;
+      state.basemapPreview.west = box.west;
+      state.basemapPreview.north = box.north;
+      state.basemapPreview.east = box.east;
+      const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+      setVal('bm-south', box.south);
+      setVal('bm-west', box.west);
+      setVal('bm-north', box.north);
+      setVal('bm-east', box.east);
+      drawBasemapPreviewLayer();
+      toast('Koordinat batas disesuaikan dengan Blok ' + kodeBlok + '.', 'success');
+    },
+    updateBasemapPreviewBounds() {
+      drawBasemapPreviewLayer();
+    },
+    clearBasemapPreview() {
+      state.basemapPreview = null;
+      basemapSourceFile = null;
+      render();
+    },
+    async handleSaveBasemap(e) {
+      e.preventDefault();
+      const pv = state.basemapPreview;
+      if (!pv) return;
+      const btn = document.getElementById('bm-save-btn');
+      if (btn) { btn.disabled = true; btn.textContent = 'Mengunggah...'; }
+      try {
+        const payload = {
+          namaPeta: document.getElementById('bm-nama').value,
+          tipe: pv.tipe,
+          opacity: Number((document.getElementById('bm-opacity') || {}).value || 85) / 100,
+          keterangan: (document.getElementById('bm-ket') || {}).value || ''
+        };
+        if (pv.tipe === 'KMZ_VECTOR') {
+          payload.geoJson = pv.geoJson;
+        } else {
+          payload.imageBase64 = pv.imageBase64;
+          payload.south = document.getElementById('bm-south').value;
+          payload.west = document.getElementById('bm-west').value;
+          payload.north = document.getElementById('bm-north').value;
+          payload.east = document.getElementById('bm-east').value;
+        }
+        await GVApi.call('apiAdminUploadBasemap', state.token, payload);
+        state.basemapPreview = null;
+        basemapSourceFile = null;
+        toast('Peta citra / peta dasar berhasil disimpan!', 'success');
+        await loadBasemaps();
+        render();
+      } catch (err) {
+        toast(err.message, 'error');
+        if (btn) { btn.disabled = false; btn.textContent = 'Simpan Peta Dasar'; }
+      }
+    },
+    async toggleBasemapActive(idPeta, aktif) {
+      try {
+        await GVApi.call('apiAdminToggleBasemap', state.token, idPeta, aktif);
+        toast('Status peta dasar diperbarui.', 'success');
+        await loadBasemaps();
+        render();
+      } catch (err) { toast(err.message, 'error'); }
+    },
+    async confirmDeleteBasemap(idPeta) {
+      const bm = state.basemaps.find(x => x.idPeta === idPeta);
+      const label = bm ? bm.namaPeta : idPeta;
+      if (!confirm('Hapus peta dasar "' + label + '"? File akan dihapus dan tercatat di Log Audit.')) return;
+      try {
+        await GVApi.call('apiAdminDeleteBasemap', state.token, idPeta);
+        toast('Peta dasar "' + label + '" berhasil dihapus.', 'info');
+        await loadBasemaps();
         render();
       } catch (err) { toast(err.message, 'error'); }
     },

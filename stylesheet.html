@@ -134,7 +134,7 @@
     box-shadow: 0 0 0 4px rgba(47, 163, 107, 0.14);
   }
 
-  /* Botanical logo showcase (features Logo_Grow_Vegetation.png with soft glowing halo) */
+  /* Botanical logo showcase (features Logo_Grow_Vegetation1.png with soft glowing halo) */
   .botanical-orb {
     width: 112px;
     height: 112px;
@@ -157,6 +157,98 @@
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
+  }
+
+  /* Redesigned Split-Card Login (matching UI reference) */
+  .gv-login-shell {
+    background: #FFFFFF;
+    border-radius: 30px;
+    border: 1px solid rgba(21, 77, 52, 0.08);
+    box-shadow: 0 28px 65px -24px rgba(15, 58, 38, 0.22);
+  }
+
+  .gv-login-photo {
+    position: relative;
+    border-radius: 22px;
+    overflow: hidden;
+    background-color: #0F2E1E;
+    background-size: cover;
+    background-position: center;
+  }
+
+  .gv-login-photo::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      180deg,
+      rgba(9, 26, 17, 0.35) 0%,
+      rgba(9, 26, 17, 0.22) 38%,
+      rgba(9, 26, 17, 0.78) 78%,
+      rgba(9, 26, 17, 0.92) 100%
+    );
+    pointer-events: none;
+  }
+
+  .gv-brush-accent {
+    font-family: 'Caveat', cursive;
+    display: inline-block;
+    position: relative;
+    padding: 0 14px;
+    margin-left: 4px;
+    color: #FDE68A;
+    font-size: 1.25em;
+    line-height: 1;
+    transform: rotate(-2deg);
+  }
+
+  .gv-brush-accent::before {
+    content: '';
+    position: absolute;
+    inset: 2px -2px -2px -2px;
+    background: rgba(47, 163, 107, 0.72);
+    border-radius: 6px 14px 8px 12px;
+    z-index: -1;
+    transform: skewX(-6deg);
+  }
+
+  .gv-float-field {
+    position: relative;
+    border: 1.5px solid #DCE7E0;
+    border-radius: 14px;
+    background: #FFFFFF;
+    padding: 7px 14px 8px;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  .gv-float-field:focus-within {
+    border-color: var(--emerald-500);
+    box-shadow: 0 0 0 4px rgba(47, 163, 107, 0.12);
+  }
+
+  .gv-float-field label {
+    display: block;
+    font-size: 11px;
+    font-weight: 600;
+    color: #7B9488;
+    line-height: 1.2;
+    margin-bottom: 2px;
+  }
+
+  .gv-float-field input {
+    width: 100%;
+    border: none;
+    outline: none;
+    background: transparent;
+    font-size: 0.94rem;
+    font-weight: 600;
+    color: var(--ink-900);
+    padding: 0;
+  }
+
+  .gv-float-field input::placeholder {
+    font-weight: 400;
+    color: #A0B3A9;
   }
 
   /* Sidebar active state */
